@@ -35,6 +35,7 @@
 import type { RendererState, ManagedWindow } from './types.js';
 import { absOrigin } from './window-tree.js';
 import { pixelToCssColor, type RootCanvasContext } from '../../runtime/canvas.js';
+import { applyXorOverlay } from './draw.js';
 import {
   cancelFrame,
   requestFrame,
@@ -99,6 +100,11 @@ function compose(r: RendererState): void {
   for (const root of roots) {
     walk(r, ctx, root, fullCanvas);
   }
+  /* GXxor lines live above every window (twm's rubber band uses
+   * IncludeInferiors precisely so it can cross child windows). Applying
+   * them to the finished frame reproduces the screen-space XOR an X11
+   * server would perform on the framebuffer. */
+  applyXorOverlay(r);
 }
 
 function walk(

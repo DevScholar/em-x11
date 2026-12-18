@@ -42,6 +42,19 @@
  * which is small next to the event_queue itself. */
 #define EM_X11_KEY_TEXT_SLOT 128
 
+/* RandR event and error bases. Deliberately above the SHAPE base (64) and
+ * clear of the core event numbers, matching how a real server assigns
+ * first-use extension bases. twm indexes its event handler table with
+ * event_base + RRScreenChangeNotify. */
+#define EM_X11_RANDR_EVENT_BASE 66
+#define EM_X11_RANDR_ERROR_BASE 130
+
+/* Number of RRScreenChangeNotify events this client applied through
+ * XRRUpdateConfiguration. The screen probe reads it to prove that a host
+ * resize travelled the whole path instead of only reaching a Display
+ * record. */
+unsigned int em_x11_randr_screen_changes(void);
+
 /* ------------------------------------------------------------------------- */
 /*  GC -- opaque to clients; upstream only exposes "ext_data" (through the  */
 /*  XLIB_ILLEGAL_ACCESS define which we never set). Everything else is ours. */
@@ -55,10 +68,12 @@ struct _XGC {
   int line_width;
   int line_style;
   int fill_style;
-  int function;    /* GXcopy and friends; non-copy modes
-                      have no Canvas 2D analogue, so any
-                      non-GXcopy draw is short-circuited
-                      in the drawing primitives. */
+  int function;      /* GXcopy and GXxor are implemented. Other raster
+                        ops have no Canvas 2D analogue and stay
+                        short-circuited in the drawing primitives. */
+  int subwindow_mode; /* ClipByChildren or IncludeInferiors, used by
+                         GXxor to decide whether the draw reaches
+                         child windows (twm's rubber band does). */
   Font font;       /* currently bound font, or None */
   Pixmap tile;     /* FillTiled pixmap */
   Pixmap stipple;  /* FillStippled / FillOpaqueStippled pixmap */
@@ -317,6 +332,11 @@ struct _XDisplay {
    * XDestroyIC unlinks. The host calls preedit bridges with a
    * focus_window; we walk this list to find the owning XIC. */
   XIC xic_list;
+
+  /* RandR screen-change subscription on the root window. twm ignores
+   * ConfigureNotify on root and learns a new screen size from
+   * RRScreenChangeNotify only, so this mask is the delivery gate. */
+  unsigned long randr_root_mask;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -334,6 +354,18 @@ void em_x11_poll_unregister_display_fd(int fd);
 /* JS-facing wait helper (event_queue.c). EmX11Host.waitForEvents calls
  * this through ccall; see wait_core.h for the two backends. */
 int em_x11_pump_step(Display* display);
+
+/* Apply the screen size of the Host this module belongs to, if it
+ * differs from this Display's screen. Called by the wait core after
+ * every suspension and by the host on modules it can enter directly.
+ * Exported for ccall. */
+void em_x11_apply_pending_screen_size(void);
+
+/* Set the screen size on one client Display: updates the Screen record,
+ * the root shadow, and pushes ConfigureNotify plus
+ * RRScreenChangeNotify to whoever subscribed. Exported for ccall; the
+ * host calls it on every connection. */
+void em_x11_screen_resize(int width, int height);
 
 /* JS-facing dialog wait (dialog_wait.c). Returns 1 once the window has
  * been destroyed. JS callers await it through emX11.display.waitForDialog. */
@@ -543,7 +575,17 @@ extern void em_x11_js_draw_line(Window id,
                                 int x2,
                                 int y2,
                                 unsigned long color,
-                                int line_width);
+                                int line_width,
+                                int gc_function,
+                                int subwindow_mode);
+extern void em_x11_js_draw_xor_rect(Window id,
+                                    int x1,
+                                    int y1,
+                                    int x2,
+                                    int y2,
+                                    unsigned long color,
+                                    int line_width,
+                                    int subwindow_mode);
 extern void em_x11_js_flush(void);
 extern void em_x11_js_flush_roundtrip(void);
 
@@ -659,6 +701,7 @@ extern void em_x11_js_get_window_attrs(Window id, int* out);
  * RestartPreviousState walk after F_RESTART respawn so the new wasm
  * re-manages still-mapped client windows from the prior session. */
 extern int em_x11_js_get_window_children_count(Window parent);
+extern Window em_x11_js_get_window_parent(Window id);
 extern int em_x11_js_get_window_children(Window parent, int* out, int capacity);
 
 /* Cross-connection abs-origin lookup. Returns 3 ints:
@@ -970,11 +1013,17 @@ Bool em_x11_incr_handle_chunk(Display* dpy,
                               int format);
 
 /* Drawing helpers shared across libX11 drawing files.
- * gc_draw_disabled short-circuits drawing when the GC function is not GXcopy;
- * flatten_points (defined in draw_utils.c) serialises XPoint[] with CoordMode
- * resolution into a flat int[] for the JS bridge. */
+ * gc_draw_disabled short-circuits drawing when the GC function is not GXcopy.
+ * gc_line_disabled is the narrower check for the line primitives, which
+ * also accept GXxor because the host keeps a screen-space XOR overlay for
+ * them. flatten_points (defined in draw_utils.c) serialises XPoint[] with
+ * CoordMode resolution into a flat int[] for the JS bridge. */
 static inline bool gc_draw_disabled(GC gc) {
   return gc && gc->function != GXcopy;
+}
+
+static inline bool gc_line_disabled(GC gc) {
+  return gc && gc->function != GXcopy && gc->function != GXxor;
 }
 
 extern int*

@@ -30,7 +30,7 @@ add_executable(twm
     # linked transitively through X11 -> em_x11_libc_override.
 )
 
-target_compile_definitions(twm PRIVATE HAVE_CONFIG_H=1)
+target_compile_definitions(twm PRIVATE HAVE_CONFIG_H=1 HAVE_XRANDR=1)
 
 # config.h sits at third-party/twm/ (one level above src/). SMlib.h
 # resolves from native/include/X11/SM/SMlib.h via the X11 PUBLIC include

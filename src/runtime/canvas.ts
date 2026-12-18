@@ -1,10 +1,11 @@
 /**
- * Fixed-size root canvas.
+ * Root canvas.
  *
- * All X windows paint onto a single <canvas>. The canvas stays at a fixed
- * logical size (default 1024x768) and centers in the viewport. Browser
- * window resize does NOT reflow the canvas -- the X screen is a virtual
- * display of constant dimensions.
+ * All X windows paint onto a single <canvas>. The canvas starts at a fixed
+ * logical size (default 1024x768) and centers in the viewport. The X
+ * screen keeps that size until something asks for a different one:
+ * `Host.resizeScreen()` (public as `emX11.display.resize`) or the opt-in
+ * `autoResize` option, which follows this instance's screen container.
  *
  * Physical pixels always equal CSS pixels (1:1).
  *
@@ -42,8 +43,8 @@ export type RootCanvasContext =
 export class RootCanvas {
   readonly surface: RootCanvasSurface;
   readonly ctx: RootCanvasContext;
-  readonly cssWidth: number;
-  readonly cssHeight: number;
+  cssWidth: number;
+  cssHeight: number;
   /** Always 1. */
   readonly dpr: number = 1;
   /** True when running against an OffscreenCanvas. */
@@ -91,6 +92,25 @@ export class RootCanvas {
       throw new Error('em-x11: 2D canvas context unavailable');
     }
     this.ctx = ctx as RootCanvasContext;
+  }
+
+  /** Resize the drawing surface. The X screen follows the surface, so the
+   *  caller is responsible for telling the clients through
+   *  Host.resizeScreen. Style size tracks the attribute size so canvas
+   *  pixels stay 1:1 with CSS pixels. */
+  resize(width: number, height: number): void {
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    if (w === this.cssWidth && h === this.cssHeight) return;
+    this.cssWidth = w;
+    this.cssHeight = h;
+    this.surface.width = w;
+    this.surface.height = h;
+    if (!this.headless) {
+      const el = this.surface as HTMLCanvasElement;
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+    }
   }
 
   /** Back-compat accessor. Throws in headless/worker mode. */

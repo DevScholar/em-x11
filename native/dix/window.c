@@ -843,6 +843,43 @@ Status XGetGeometry(Display* display,
   return 1;
 }
 
+/* Absolute origin of any window, local or owned by another connection.
+ * A window this Display does not own (a twm frame, a peer client) has no
+ * local shadow, so the Host tree supplies the origin. */
+static bool window_abs_origin(Display* display, Window id, int* ax, int* ay) {
+  EmX11Window* win = em_x11_window_find(display, id);
+  if (!win) {
+    int buf[EM_X11_ABS_ORIGIN_SIZE] = {0};
+    em_x11_js_get_window_abs_origin(id, buf);
+    if (!buf[EM_X11_ABS_ORIGIN_PRESENT])
+      return false;
+    *ax = buf[EM_X11_ABS_ORIGIN_AX];
+    *ay = buf[EM_X11_ABS_ORIGIN_AY];
+    return true;
+  }
+  int x = 0, y = 0;
+  for (EmX11Window* cur = win; cur;) {
+    x += cur->x;
+    y += cur->y;
+    if (cur->parent == None || cur->parent == cur->id)
+      break;
+    EmX11Window* p = em_x11_window_find(display, cur->parent);
+    if (!p) {
+      int buf[EM_X11_ABS_ORIGIN_SIZE] = {0};
+      em_x11_js_get_window_abs_origin(cur->parent, buf);
+      if (buf[EM_X11_ABS_ORIGIN_PRESENT]) {
+        x += buf[EM_X11_ABS_ORIGIN_AX];
+        y += buf[EM_X11_ABS_ORIGIN_AY];
+      }
+      break;
+    }
+    cur = p;
+  }
+  *ax = x;
+  *ay = y;
+  return true;
+}
+
 Bool XTranslateCoordinates(Display* display,
                            Window src_w,
                            Window dest_w,
@@ -851,54 +888,17 @@ Bool XTranslateCoordinates(Display* display,
                            int* dest_x_return,
                            int* dest_y_return,
                            Window* child_return) {
-  EmX11Window* src = em_x11_window_find(display, src_w);
-  EmX11Window* dst = em_x11_window_find(display, dest_w);
-  if (!src || !dst)
-    return False;
-  /* Walk src and dst to their root-relative origins, then compute the
-   * destination offset. The old implementation assumed a flat tree
-   * (all windows children of root) and did `src->x + src_x - dst->x`,
-   * which is wrong as soon as src or dst has a non-root parent -- twm
-   * frames contain a titlebar child, and F_MOVE's XTranslateCoordinates
-   * from titlebar to frame returned `0 + click_x - frame_x` instead
-   * of `click_x`, so the drag offset was off by the frame's current
-   * position and the window jumped on drag start. */
   int src_ax = 0, src_ay = 0;
-  for (EmX11Window* cur = src; cur;) {
-    src_ax += cur->x;
-    src_ay += cur->y;
-    if (cur->parent == None || cur->parent == cur->id)
-      break;
-    EmX11Window* p = em_x11_window_find(display, cur->parent);
-    if (!p) {
-      int buf[EM_X11_ABS_ORIGIN_SIZE] = {0};
-      em_x11_js_get_window_abs_origin(cur->parent, buf);
-      if (buf[EM_X11_ABS_ORIGIN_PRESENT]) {
-        src_ax += buf[EM_X11_ABS_ORIGIN_AX];
-        src_ay += buf[EM_X11_ABS_ORIGIN_AY];
-      }
-      break;
-    }
-    cur = p;
-  }
   int dst_ax = 0, dst_ay = 0;
-  for (EmX11Window* cur = dst; cur;) {
-    dst_ax += cur->x;
-    dst_ay += cur->y;
-    if (cur->parent == None || cur->parent == cur->id)
-      break;
-    EmX11Window* p = em_x11_window_find(display, cur->parent);
-    if (!p) {
-      int buf[EM_X11_ABS_ORIGIN_SIZE] = {0};
-      em_x11_js_get_window_abs_origin(cur->parent, buf);
-      if (buf[EM_X11_ABS_ORIGIN_PRESENT]) {
-        dst_ax += buf[EM_X11_ABS_ORIGIN_AX];
-        dst_ay += buf[EM_X11_ABS_ORIGIN_AY];
-      }
-      break;
-    }
-    cur = p;
-  }
+  if (!window_abs_origin(display, src_w, &src_ax, &src_ay))
+    return False;
+  if (!window_abs_origin(display, dest_w, &dst_ax, &dst_ay))
+    return False;
+  /* Tk's ComputeReparentGeometry translates the wrapper origin into the
+   * window manager's frame. That frame belongs to another wasm instance,
+   * so the old local-only lookup failed and left Tk treating a reparented
+   * toplevel as if it sat at the root -- every winfo rootx/rooty on a twm
+   * managed window was off by the frame offset. */
   if (dest_x_return)
     *dest_x_return = src_ax + src_x - dst_ax;
   if (dest_y_return)
@@ -917,14 +917,14 @@ Status XQueryTree(Display* display,
   if (root_return)
     *root_return = display->screens[0].root;
   if (parent_return)
-    *parent_return = None;
+    *parent_return = (Window)em_x11_js_get_window_parent(w);
   if (children_return)
     *children_return = NULL;
   if (nchildren_return)
     *nchildren_return = 0;
 
-  /* Host enumerates mapped children of `w` in bottom-to-top stacking
-   * order. twm's RestartPreviousState walks this after F_RESTART
+  /* Host enumerates children of `w` in bottom-to-top stacking order,
+   * mapped or not. twm's RestartPreviousState walks this after F_RESTART
    * respawn -- without it the new wasm sees an empty root and never
    * re-manages the still-mapped clients from the prior session. */
   int count = em_x11_js_get_window_children_count(w);

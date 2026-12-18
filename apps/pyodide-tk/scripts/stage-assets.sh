@@ -28,7 +28,7 @@ for f in \
     "$LIB/libX11.so" "$LIB/libXext.so" "$LIB/libXrender.so" "$LIB/libfontconfig.so" "$LIB/libXft.so" \
     "$TKD/_tkinter.so" \
     "$CPYLIB/turtle.py" \
-    "ignored-area/third-party/tcl/library" "ignored-area/third-party/tk/library" "$CPYLIB/tkinter"
+    "ignored-area/third-party/tcl/library" "ignored-area/third-party/tk/library" "$CPYLIB/tkinter" "$CPYLIB/idlelib"
 do
     [[ -e "$f" ]] || missing+=("$f")
 done
@@ -86,9 +86,13 @@ cp -r ignored-area/third-party/tk/library  "$TMP_LIBS/tk8.6"
 pack_tree "$TMP_LIBS" "$PUB/libs.tar"
 
 # python.tar: _tkinter.so + turtle.py + tkinter/ → worker unpacks to site-packages/
+# idlelib travels as real files rather than inside python_stdlib.zip because
+# idlelib.tree looks for an Icons directory next to its own __file__ and
+# raises when the module is imported from a zip.
 cp "$TKD/_tkinter.so" "$TMP_PY/"
 cp "$CPYLIB/turtle.py"   "$TMP_PY/"
 cp -r "$CPYLIB/tkinter"  "$TMP_PY/tkinter"
+cp -r "$CPYLIB/idlelib"  "$TMP_PY/idlelib"
 pack_tree "$TMP_PY" "$PUB/python.tar"
 
 # Legacy content tars — kept so old worker.ts paths still work during transition.

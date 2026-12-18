@@ -22,8 +22,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
 extern void forkable_suspend(void);
 extern void *prog_poll_coro(int initial) __asm__("prog_poll.coro");
 
@@ -130,7 +130,7 @@ int prog_poll(int initial) {
          (closed == 0 ? 10 : 0) + (ready > 0 ? 1 : 0);}
 
 int em_x11_poll_start(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = prog_poll_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }

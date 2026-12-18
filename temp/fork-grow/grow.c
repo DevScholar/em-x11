@@ -13,12 +13,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern int forkable_fork(void);
+extern int microkernel_fork(void);
 extern void forkable_suspend(void);
-extern int forkable_waitpid(int pid, int *status, int options);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_arena_limit(void);
-extern int forkable_kernel_libc_overflow(void);
+extern int microkernel_waitpid(int pid, int *status, int options);
+extern int microkernel_run(void *root);
+extern int microkernel_arena_limit(void);
+extern int microkernel_libc_overflow(void);
 extern void *grow_probe_coro(int initial) __asm__("grow_probe.coro");
 
 #define GROW_BASE_SIZE (768 * 1024)
@@ -63,7 +63,7 @@ int grow_probe(int initial) {
   fill_block(base, GROW_BASE_SIZE, GROW_BASE_PATTERN);
   grow_base_offset = (unsigned int)(base - &__heap_base);
 
-  int child = forkable_fork();
+  int child = microkernel_fork();
   if (child == 0) {
     // The child parks at the top so the parent writes its block first.
     forkable_suspend();
@@ -89,7 +89,7 @@ int grow_probe(int initial) {
   grow_parent_leak_unit = scan_block(block, GROW_BLOCK_SIZE,
                                      GROW_PARENT_PATTERN);
   int status = 0;
-  forkable_waitpid(child, &status, 0);
+  microkernel_waitpid(child, &status, 0);
   grow_child_status = status;
   grow_child_unit = (status >> 8) & 0xff;
   return grow_parent_leak_unit == GROW_ALL_GOOD ? 0 : GROW_NO_MEMORY;
@@ -97,7 +97,7 @@ int grow_probe(int initial) {
 
 int em_x11_fork_grow_run(void) {
   void *root = grow_probe_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_grow_base_offset(void) { return (int)grow_base_offset; }
@@ -105,5 +105,5 @@ int em_x11_fork_grow_parent_offset(void) { return (int)grow_parent_offset; }
 int em_x11_fork_grow_parent_leak_unit(void) { return grow_parent_leak_unit; }
 int em_x11_fork_grow_child_offset(void) { return grow_child_unit * GROW_UNIT; }
 int em_x11_fork_grow_child_status(void) { return grow_child_status; }
-int em_x11_fork_grow_limit(void) { return forkable_kernel_arena_limit(); }
-int em_x11_fork_grow_overflow(void) { return forkable_kernel_libc_overflow(); }
+int em_x11_fork_grow_limit(void) { return microkernel_arena_limit(); }
+int em_x11_fork_grow_overflow(void) { return microkernel_libc_overflow(); }

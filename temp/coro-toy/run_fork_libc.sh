@@ -25,12 +25,12 @@ emcc -emit-llvm -c "$HERE/../../tools/fork-pass/kernel.c" -o "$BUILD/kernel.bc"
   "$BUILD/merged.bc" -o "$BUILD/transformed.bc"
 "$LLVM_BIN/llvm-dis" "$BUILD/transformed.bc" -o "$BUILD/transformed.ll"
 
-if grep -q 'call.*@forkable_fork(' "$BUILD/transformed.ll"; then
+if grep -q 'call.*@microkernel_fork(' "$BUILD/transformed.ll"; then
   echo "FAIL a fork call survived the transform"
   exit 1
 fi
 grep -q 'call i32 @strlen' "$BUILD/transformed.ll"
-grep -q '@process_counter = internal global i32 0, section "forkable_private"' "$BUILD/transformed.ll"
+grep -q '@process_counter = internal global i32 0, section "microkernel_private"' "$BUILD/transformed.ll"
 
 emcc "$BUILD/transformed.bc" -o "$BUILD/fork-libc.wasm" --no-entry \
   -sSTANDALONE_WASM=1 -O0 -Wl,--export-all

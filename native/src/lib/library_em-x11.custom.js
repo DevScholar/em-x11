@@ -71,6 +71,7 @@
     }
     var info = h.openDisplay(EmX11Host.module);
     EmX11Host.connId = info.connId;
+    EmX11Host.module['emX11ConnId'] = info.connId;
 
     HEAP32[connIdPtr >> 2] = info.connId | 0;
     HEAPU32[basePtr >> 2] = info.xidBase >>> 0;
@@ -80,6 +81,7 @@
   em_x11_js_close_display__sig: 'vi',
   em_x11_js_close_display: function(connId) {
     EmX11Host.connId = 0;
+    EmX11Host.module['emX11ConnId'] = 0;
     var h = EmX11Host.get();
     if (h) {
       h.closeDisplay(connId);
@@ -212,7 +214,27 @@
     return n;
   },
 
+  /* ---- screen size ------------------------------------------------------ */
+
+  em_x11_js_pending_screen_size__sig: 'ii',
+  em_x11_js_pending_screen_size: function(outPtr) {
+    var h = EmX11Host.get();
+    if (!h || typeof h.getScreenSize !== 'function') return 0;
+    var size = h.getScreenSize();
+    if (!size) return 0;
+    HEAP32[outPtr >> 2] = size.width | 0;
+    HEAP32[(outPtr + 4) >> 2] = size.height | 0;
+    return 1;
+  },
+
   /* ---- XQueryTree cross-conn -------------------------------------------- */
+
+  em_x11_js_get_window_parent__sig: 'ii',
+  em_x11_js_get_window_parent: function(id) {
+    var h = EmX11Host.get();
+    if (!h) return 0;
+    return h.getWindowParent(id >>> 0) >>> 0;
+  },
 
   em_x11_js_get_window_children_count__sig: 'ii',
   em_x11_js_get_window_children_count: function(parent) {
@@ -369,10 +391,16 @@
     if (h) h.onFillStippledRect(dstId, x, y, w, h, fg, bg, stippleId, tsX, tsY, opaque);
   },
 
-  em_x11_js_draw_line__sig: 'viiiiiii',
-  em_x11_js_draw_line: function(id, x1, y1, x2, y2, color, lineWidth) {
+  em_x11_js_draw_line__sig: 'viiiiiiiii',
+  em_x11_js_draw_line: function(id, x1, y1, x2, y2, color, lineWidth, gcFunction, subwindowMode) {
     var h = EmX11Host.get();
-    if (h) h.onDrawLine(id, x1, y1, x2, y2, color, lineWidth);
+    if (h) h.onDrawLine(id, x1, y1, x2, y2, color, lineWidth, gcFunction, subwindowMode);
+  },
+
+  em_x11_js_draw_xor_rect__sig: 'viiiiiiii',
+  em_x11_js_draw_xor_rect: function(id, x1, y1, x2, y2, color, lineWidth, subwindowMode) {
+    var h = EmX11Host.get();
+    if (h) h.onDrawXorRect(id, x1, y1, x2, y2, color, lineWidth, subwindowMode);
   },
 
   em_x11_js_draw_arc__sig: 'viiiiiiiii',

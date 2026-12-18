@@ -75,7 +75,7 @@ cd "$WORK"
 
 emcc -emit-llvm -c "$REPO_ROOT/temp/fork-accept/accept.c" -o accept.bc
 emcc -emit-llvm -c "$REPO_ROOT/temp/fork-accept/host.c" -o host.bc
-emcc -emit-llvm -c -DFORKABLE_HOST_SLEEP "$KERNEL" -o kernel.bc
+emcc -emit-llvm -c -DMICROKERNEL_HOST_SLEEP "$KERNEL" -o kernel.bc
 "$LLVM_LINK" accept.bc host.bc kernel.bc -o merged.bc
 "$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize merged.bc \
   -o transformed.bc 2>&1 | tee pass.log
@@ -167,9 +167,9 @@ grep -q "define i32 @forkable_frame_ended" transformed.ll \
 grep -q "define i64 @forkable_frame_result_wide" transformed.ll \
   || { echo "FAIL the wide result accessor is missing"; exit 1; }
 body=$(awk "/^define.*@accept_main[.]coro[(]/,/^}/" transformed.ll)
-for request in forkable_kernel_pipe forkable_kernel_close \
-               forkable_kernel_request_read forkable_kernel_request_write \
-               forkable_kernel_request_wait forkable_kernel_request_exit; do
+for request in microkernel_pipe microkernel_close \
+               microkernel_request_read microkernel_request_write \
+               microkernel_request_wait microkernel_request_exit; do
   case "$body" in
     *"@$request"*) : ;;
     *) echo "FAIL the kernel call $request is missing"; exit 1 ;;
@@ -191,7 +191,7 @@ for call in "call i32 @pipe(" "call i32 @fork(" "call i32 @waitpid(" \
 done
 for name in accept_main accept_root_main accept_finish; do
   case "$(awk "/^define.*@$name[.]coro[(]/,/^}/" transformed.ll)" in
-    *"@forkable_kernel_request_exit"*) : ;;
+    *"@microkernel_request_exit"*) : ;;
     *) echo "FAIL the exit call in $name was not lowered"; exit 1 ;;
   esac
 done
@@ -202,19 +202,19 @@ esac
 
 # The flush flag is what separates the two names. `exit` asks for 1 and `_exit`
 # asks for 0, and both codes come from this program.
-for request in "forkable_kernel_request_exit(i32 42, i32 1)" \
-               "forkable_kernel_request_exit(i32 7, i32 0)" \
-               "forkable_kernel_request_exit(i32 44, i32 1)" \
-               "forkable_kernel_request_exit(i32 45, i32 0)" \
-               "forkable_kernel_request_exit(i32 46, i32 1)" \
-               "forkable_kernel_request_exit(i32 47, i32 1)" \
-               "forkable_kernel_request_exit(i32 48, i32 0)" \
-               "forkable_kernel_request_exit(i32 51, i32 1)" \
-               "forkable_kernel_request_exit(i32 52, i32 1)" \
-               "forkable_kernel_request_exit(i32 53, i32 1)" \
-               "forkable_kernel_request_exit(i32 57, i32 1)" \
-               "forkable_kernel_request_exit(i32 58, i32 1)" \
-               "forkable_kernel_request_exit(i32 59, i32 1)"; do
+for request in "microkernel_request_exit(i32 42, i32 1)" \
+               "microkernel_request_exit(i32 7, i32 0)" \
+               "microkernel_request_exit(i32 44, i32 1)" \
+               "microkernel_request_exit(i32 45, i32 0)" \
+               "microkernel_request_exit(i32 46, i32 1)" \
+               "microkernel_request_exit(i32 47, i32 1)" \
+               "microkernel_request_exit(i32 48, i32 0)" \
+               "microkernel_request_exit(i32 51, i32 1)" \
+               "microkernel_request_exit(i32 52, i32 1)" \
+               "microkernel_request_exit(i32 53, i32 1)" \
+               "microkernel_request_exit(i32 57, i32 1)" \
+               "microkernel_request_exit(i32 58, i32 1)" \
+               "microkernel_request_exit(i32 59, i32 1)"; do
   grep -q "$request" transformed.ll \
     || { echo "FAIL the exit request $request is missing"; exit 1; }
 done
@@ -224,7 +224,7 @@ echo "PASS the exit requests carry the flush flag, 1 for exit and 0 for _exit"
 # The two registration names are replaced in place, so the table the kernel runs
 # on exit is the one the program filled.
 atexit_body=$(awk "/^define.*@accept_atexit_main[.]coro[(]/,/^}/" transformed.ll)
-for request in forkable_kernel_atexit forkable_kernel_cxa_atexit; do
+for request in microkernel_atexit microkernel_cxa_atexit; do
   case "$atexit_body" in
     *"@$request"*) : ;;
     *) echo "FAIL the atexit registration $request is missing"; exit 1 ;;
@@ -240,7 +240,7 @@ if grep -q "skip " pass.log; then
   exit 1
 fi
 case "$(awk "/^define.*@accept_void_leave[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_exit"*) : ;;
+  *"@microkernel_request_exit"*) : ;;
   *) echo "FAIL the void helper did not lower its exit"; exit 1 ;;
 esac
 echo "PASS the pass skipped nothing and the void helper lowered its exit"
@@ -253,7 +253,7 @@ case "$(awk "/^define i64 @forkable_drive_frame[(]/,/^}/" transformed.ll)" in
   *) echo "FAIL the driver does not read the end marker"; exit 1 ;;
 esac
 case "$(awk "/^define.*@accept_dead_end[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_exit"*) : ;;
+  *"@microkernel_request_exit"*) : ;;
   *) echo "FAIL the noreturn frame did not lower its exit"; exit 1 ;;
 esac
 case "$(awk "/^define.*@em_x11_fork_accept_noreturn_direct[.]coro[(]/,/^}/" transformed.ll)" in
@@ -372,7 +372,7 @@ echo "PASS the parent handler ran for SIGCHLD $sigchld_number and waitpid still 
 # sigpending is retargeted without a suspend, so its kernel name has to be in the
 # body that reads the pending mask back.
 case "$(awk "/^define.*@accept_sigchld_pending_main[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_sigpending"*) : ;;
+  *"@microkernel_sigpending"*) : ;;
   *) echo "FAIL sigpending was not lowered in the pending case"; exit 1 ;;
 esac
 echo "PASS sigpending became a kernel call"
@@ -419,7 +419,7 @@ echo "PASS the handler ran once with number $sig_pending_number after the mask w
 # sigwait and sigwaitinfo share one request, so both libc names have to be gone
 # from the body and the kernel request has to be in their place.
 case "$(awk "/^define.*@accept_sigwait_main[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_sigwait"*) : ;;
+  *"@microkernel_request_sigwait"*) : ;;
   *) echo "FAIL sigwait was not lowered in the sigwait case"; exit 1 ;;
 esac
 echo "PASS sigwait and sigwaitinfo became kernel calls"
@@ -427,7 +427,7 @@ echo "PASS sigwait and sigwaitinfo became kernel calls"
 # sigtimedwait shares that request. The call carries a timeout pointer the other
 # two leave null, so the body has to name the request as well.
 case "$(awk "/^define.*@accept_sigtimedwait_main[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_sigwait"*) : ;;
+  *"@microkernel_request_sigwait"*) : ;;
   *) echo "FAIL sigtimedwait was not lowered in the timed case"; exit 1 ;;
 esac
 echo "PASS sigtimedwait became the same kernel request"
@@ -533,7 +533,7 @@ echo "PASS the zero form and the ten millisecond form both reported EAGAIN, the 
 # the waitpid that follows, and the call before it reaps, so that waitpid finds
 # nothing and reports ECHILD.
 case "$(awk "/^define.*@accept_waitid_main[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_waitid"*) : ;;
+  *"@microkernel_request_waitid"*) : ;;
   *) echo "FAIL waitid was not lowered in the stopped child case"; exit 1 ;;
 esac
 echo "PASS waitid became a kernel request beside waitpid"
@@ -743,15 +743,15 @@ echo "PASS the parent registration count stayed 3 after every child"
 # The kill case names the signal table and the kill call, and the sleep case
 # names the timed wait that parks on a deadline.
 kill_body=$(awk "/^define.*@accept_kill_main[.]coro[(]/,/^}/" transformed.ll)
-for request in forkable_kernel_signal forkable_kernel_kill \
-               forkable_kernel_request_waitid; do
+for request in microkernel_signal microkernel_kill \
+               microkernel_request_waitid; do
   case "$kill_body" in
     *"@$request"*) : ;;
     *) echo "FAIL the kernel call $request is missing from the kill case"; exit 1 ;;
   esac
 done
 case "$(awk "/^define.*@accept_sleep_main[.]coro[(]/,/^}/" transformed.ll)" in
-  *"@forkable_kernel_request_sigwait"*) : ;;
+  *"@microkernel_request_sigwait"*) : ;;
   *) echo "FAIL sigtimedwait was not lowered in the sleep case"; exit 1 ;;
 esac
 echo "PASS the kill case reaches the signal table and the sleep case parks on the timed wait"

@@ -30,7 +30,7 @@ emcc -emit-llvm -c "$KERNEL" -o kernel.bc
   -o transformed.bc
 "$LLVM_DIS" transformed.bc -o transformed.ll
 
-if ! grep -q "@forkable_kernel_request_fork" transformed.ll; then
+if ! grep -q "@microkernel_request_fork" transformed.ll; then
   echo "FAIL the fork call was not lowered"
   exit 1
 fi

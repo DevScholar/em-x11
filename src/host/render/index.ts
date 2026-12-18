@@ -34,7 +34,7 @@
 
 import type { RootCanvas } from '../../runtime/canvas.js';
 import type { Point, ShapeRect } from '../../types/emscripten.js';
-import type { ManagedWindow, PixmapLookup, RendererState } from './types.js';
+import type { ManagedWindow, PixmapLookup, RendererState, XorPixel } from './types.js';
 import type { Region } from './region.js';
 import * as tree from './window-tree.js';
 import * as draw from './draw.js';
@@ -53,7 +53,7 @@ import {
   AutoSnapshotManager,
 } from './dump.js';
 
-export type { ManagedWindow, PixmapLookup, RendererState } from './types.js';
+export type { ManagedWindow, PixmapLookup, RendererState, XorPixel } from './types.js';
 export type { Region } from './region.js';
 export type { WindowDump, SnapshotEvent, Snapshot, AutoSnapshotConfig } from './dump.js';
 export { arcPath } from './draw.js';
@@ -63,6 +63,9 @@ export class Renderer implements RendererState {
   readonly canvas: RootCanvas;
   readonly pixmapLookup: PixmapLookup;
   readonly windows = new Map<number, ManagedWindow>();
+  readonly xorPixels = new Map<string, XorPixel>();
+  xorCanvasWidth: number;
+  xorCanvasHeight: number;
   stackCounter = 0;
   /** Compositor scheduling state. Source-of-truth pixels live in each
    *  ManagedWindow.backingSurface; the compositor walks the tree on
@@ -78,6 +81,8 @@ export class Renderer implements RendererState {
   constructor(canvas: RootCanvas, pixmapLookup: PixmapLookup = () => null) {
     this.canvas = canvas;
     this.pixmapLookup = pixmapLookup;
+    this.xorCanvasWidth = canvas.cssWidth;
+    this.xorCanvasHeight = canvas.cssHeight;
   }
 
   /* -- structural / state ----------------------------------------------- */
@@ -162,6 +167,28 @@ export class Renderer implements RendererState {
     color: number, lineWidth: number,
   ): void {
     draw.drawLine(this, id, x1, y1, x2, y2, color, lineWidth);
+  }
+  xorLine(
+    id: number, x1: number, y1: number, x2: number, y2: number,
+    color: number, lineWidth: number, includeInferiors: boolean,
+  ): void {
+    draw.xorLine(
+      this, id, x1, y1, x2, y2, color, lineWidth, includeInferiors,
+    );
+  }
+  xorRect(
+    id: number, x1: number, y1: number, x2: number, y2: number,
+    color: number, lineWidth: number, includeInferiors: boolean,
+  ): void {
+    draw.xorRect(
+      this, id, x1, y1, x2, y2, color, lineWidth, includeInferiors,
+    );
+  }
+  /** Drop the transient GXxor overlay. Called when the root window or a
+   *  client connection goes away, and from Host.onInit before a new
+   *  display starts. */
+  clearXorOverlay(): void {
+    draw.clearXorOverlay(this);
   }
   drawArc(
     id: number, x: number, y: number, w: number, h: number,

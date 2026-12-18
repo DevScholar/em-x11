@@ -173,6 +173,27 @@ The worker runtime in `src/worker.ts` now avoids that stack shape.
 `tests/run-dialog-acceptance.mjs` is the check. It fails if the heartbeat or
 the animation frame counter stops while a dialog is open.
 
-Still unsupported. `filedialog` and `colorchooser` call Tcl commands that
-block inside `tkwait`, and a direct `tk_messageBox` call from Tcl script code
-keeps the old shape. Both need the same treatment, which is the next step.
+## File and colour pickers, 2026-12-17
+
+`tkinter.filedialog` and `tkinter.colorchooser` had the same problem. Their
+`Open`, `SaveAs`, `Directory` and `Chooser` classes call `tk_getOpenFile`,
+`tk_getSaveFile`, `tk_chooseDirectory` and `tk_chooseColor`, and each of
+those commands waits inside Tk until the dialog closes.
+
+The worker runtime now replaces the `show` method of those four classes with
+a Toplevel dialog that uses the message box loop. The file pickers list the
+current directory from `os.listdir`, which reaches the MEMFS tree, and return
+the path typed or selected in the Name entry. The colour chooser shows named
+swatches plus an editable colour value and returns the RGB triplet and the
+`#rrggbb` string read from the preview widget. Cancelling returns the same
+values stock tkinter returns, an empty string for the pickers and
+`(None, None)` for the colour chooser.
+
+`tests/dialog-acceptance.mjs` covers `askopenfilename`, `asksaveasfilename`,
+`askdirectory` and `askcolor` in addition to the two message boxes. Each case
+checks the heartbeat, the animation frame counter and the value the main
+window displays after the dialog closes.
+
+Direct Tcl calls such as `tk_messageBox`, `tk_getOpenFile` or `tk_chooseColor`
+from a Tcl script still keep the old shape, because those commands bypass the
+Python entry points.

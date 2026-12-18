@@ -25,13 +25,12 @@ EM_X11_STAMP     = $(EM_X11_BUILD_DIR)/.built
 
 # CPython 3.14.2 wasm-headers — needed to compile _tkinter.c.
 # setup.sh auto-downloads the pre-built xbuildenv tarball from GitHub
-# releases; override here if you placed it elsewhere.
-XBUILDENV_NEW    = $(HOME)/.cache/pyodide-tk-xbuildenv/314.0.0a1
-XBUILDENV_LEGACY = $(HOME)/.cache/.pyodide-xbuildenv-0.34.3
-PYODIDE_XBUILDENV ?= $(or $(and $(wildcard $(XBUILDENV_NEW)/xbuildenv/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14/Python.h),$(XBUILDENV_NEW)),\
-                          $(and $(wildcard $(XBUILDENV_LEGACY)/xbuildenv/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14/Python.h),$(XBUILDENV_LEGACY)),\
-                          $(XBUILDENV_NEW))
-PYINC             ?= $(PYODIDE_XBUILDENV)/xbuildenv/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14
+# releases; override here if you placed it elsewhere. The 314.x tarballs
+# unpack as xbuildenv/pyodide-root/..., so XBUILDENV_NEW holds that tree
+# as extracted and setup.sh exports PYINC for any other layout.
+XBUILDENV_NEW    = $(HOME)/.cache/pyodide-tk-xbuildenv/314.0.8
+PYODIDE_XBUILDENV ?= $(XBUILDENV_NEW)
+PYINC             ?= $(PYODIDE_XBUILDENV)/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14
 CPYTHON_VERSION   ?= 3.14.2
 CPYTHON_TARBALL    = cpython-v$(CPYTHON_VERSION).tar.gz
 CPYTHON_URL        = https://www.python.org/ftp/python/$(CPYTHON_VERSION)/Python-$(CPYTHON_VERSION).tgz
@@ -365,6 +364,7 @@ $(CPYTHON_SRC)/_tkinter.c: $(TARBALLS)/$(CPYTHON_TARBALL)
 		Python-$(CPYTHON_VERSION)/Modules/clinic/_tkinter.c.h \
 		Python-$(CPYTHON_VERSION)/Include \
 		Python-$(CPYTHON_VERSION)/Lib/tkinter \
+		Python-$(CPYTHON_VERSION)/Lib/idlelib \
 		Python-$(CPYTHON_VERSION)/Lib/turtle.py
 	cp $(CPYTHON_SRC)/Python-$(CPYTHON_VERSION)/Modules/_tkinter.c $(CPYTHON_SRC)/_tkinter.c
 	cp $(CPYTHON_SRC)/Python-$(CPYTHON_VERSION)/Modules/tkinter.h $(CPYTHON_SRC)/tkinter.h

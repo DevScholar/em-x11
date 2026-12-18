@@ -18,40 +18,40 @@ if (parent._em_x11_nb_status() !== 2) {
   fail('parent did not stop at an exec');
 }
 
-const path = parent.UTF8ToString(parent._forkable_kernel_exec_path());
+const path = parent.UTF8ToString(parent._microkernel_exec_path());
 const argumentVector = [];
-for (let index = 0; index < parent._forkable_kernel_exec_argc(); index++) {
+for (let index = 0; index < parent._microkernel_exec_argc(); index++) {
   argumentVector.push(
-    parent.UTF8ToString(parent._forkable_kernel_exec_argv(index)),
+    parent.UTF8ToString(parent._microkernel_exec_argv(index)),
   );
 }
 const environment = [];
-for (let index = 0; index < parent._forkable_kernel_exec_envc(); index++) {
-  environment.push(parent.UTF8ToString(parent._forkable_kernel_exec_env(index)));
+for (let index = 0; index < parent._microkernel_exec_envc(); index++) {
+  environment.push(parent.UTF8ToString(parent._microkernel_exec_env(index)));
 }
 
 const { default: createChild } = await import('./child.mjs');
 const child = await createChild();
 
 let readToken = -1;
-for (let index = 0; index < parent._forkable_kernel_exec_fd_count(); index++) {
-  const fd = parent._forkable_kernel_exec_fd(index);
-  const mode = parent._forkable_kernel_exec_fd_mode(index);
-  const token = parent._forkable_kernel_exec_fd_token(index);
+for (let index = 0; index < parent._microkernel_exec_fd_count(); index++) {
+  const fd = parent._microkernel_exec_fd(index);
+  const mode = parent._microkernel_exec_fd_mode(index);
+  const token = parent._microkernel_exec_fd_token(index);
   if (mode === 1) {
-    child._forkable_kernel_attach_relay_read(fd, token);
+    child._microkernel_attach_relay_read(fd, token);
     readToken = token;
   }
 }
 
 const block = [path, ...argumentVector, '', ...environment, '', ''].join('\0');
 const bytes = new TextEncoder().encode(block);
-child.HEAPU8.set(bytes, child._forkable_kernel_argument_block());
+child.HEAPU8.set(bytes, child._microkernel_argument_block());
 
 function inject(text) {
   const word = new TextEncoder().encode(text);
-  parent.HEAPU8.set(word, parent._forkable_kernel_host_buffer());
-  const written = parent._forkable_kernel_host_write(readToken, word.length);
+  parent.HEAPU8.set(word, parent._microkernel_host_buffer());
+  const written = parent._microkernel_host_write(readToken, word.length);
   if (written !== word.length) {
     fail(`the parent pipe took ${written} bytes of ${text}`);
   }
@@ -65,7 +65,7 @@ let status = child._em_x11_child_status();
 let round = 0;
 
 while (status === 4) {
-  const size = child._forkable_kernel_read_size();
+  const size = child._microkernel_read_size();
   if (round >= parts.length) {
     fail('the program asked for more reads than the demo answers');
   }
@@ -77,16 +77,16 @@ while (status === 4) {
     if (parts[round] !== '') {
       inject(parts[round]);
     }
-    answer = parent._forkable_kernel_host_read(readToken, size);
+    answer = parent._microkernel_host_read(readToken, size);
   }
   round++;
   if (answer > 0) {
-    const source = parent._forkable_kernel_host_buffer();
-    const target = child._forkable_kernel_read_address();
+    const source = parent._microkernel_host_buffer();
+    const target = child._microkernel_read_address();
     child.HEAPU8.set(parent.HEAPU8.slice(source, source + answer), target);
   }
-  child._forkable_kernel_read_complete(answer);
-  childCode = child._forkable_kernel_resume();
+  child._microkernel_read_complete(answer);
+  childCode = child._microkernel_resume();
   status = child._em_x11_child_status();
   if (status === 7) {
     fail('a nonblocking read parked the process');

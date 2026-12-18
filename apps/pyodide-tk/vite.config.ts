@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import type { Plugin, ResolvedServerUrls } from 'vite';
 import { resolve, join } from 'node:path';
-import { readdirSync, statSync, existsSync, createReadStream } from 'node:fs';
+import { readdirSync, readFileSync, statSync, existsSync, createReadStream } from 'node:fs';
 
 // pyodide-tk web examples. Mirrors em-x11's structure: each examples/<name>/
 // is a single index.html with the Python in an inline
@@ -41,6 +41,29 @@ function printExampleUrls(): Plugin {
         // eslint-disable-next-line no-console
         console.log('');
       };
+    },
+  };
+}
+
+// The example pages and the acceptance driver fetch their Python source at
+// runtime, so Vite never treats demo.py as a module and leaves it out of the
+// bundle. Emit every examples/<name>/demo.py at the path the pages request.
+function emitPythonSources(): Plugin {
+  const examplesDir = resolve(__dirname, 'examples');
+  return {
+    name: 'pyodide-tk-emit-python-sources',
+    apply: 'build',
+    generateBundle() {
+      if (!existsSync(examplesDir)) return;
+      for (const name of readdirSync(examplesDir)) {
+        const source = resolve(examplesDir, name, 'demo.py');
+        if (!existsSync(source)) continue;
+        this.emitFile({
+          type: 'asset',
+          fileName: `examples/${name}/demo.py`,
+          source: readFileSync(source),
+        });
+      }
     },
   };
 }
@@ -87,7 +110,7 @@ export default defineConfig({
   root: '.',
   publicDir: 'public',
 
-  plugins: [printExampleUrls(), servePrecompressed()],
+  plugins: [printExampleUrls(), servePrecompressed(), emitPythonSources()],
 
   resolve: {
     alias: {
@@ -124,6 +147,7 @@ export default defineConfig({
       input: Object.fromEntries(
         [
           ['main', resolve(__dirname, 'index.html')],
+          ['tests-dialog-acceptance', resolve(__dirname, 'tests/dialog-acceptance.html')],
           ...listExampleEntries().map(
             (ex) => [ex.name, resolve(__dirname, `examples/${ex.name}/index.html`)],
           ),

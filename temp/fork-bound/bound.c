@@ -15,10 +15,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_arena_limit(void);
-extern int forkable_kernel_arena_bytes(void);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
+extern int microkernel_arena_limit(void);
+extern int microkernel_arena_bytes(void);
 extern void *bound_main_coro(int initial) __asm__("bound_main.coro");
 
 extern unsigned char __heap_base;
@@ -97,9 +97,9 @@ int bound_main(int initial) {
 }
 
 int em_x11_fork_bound_start(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = bound_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_bound_static_end(void) { return bound_static_end; }
@@ -109,5 +109,5 @@ int em_x11_fork_bound_parent_bytes(void) { return bound_parent_bytes; }
 int em_x11_fork_bound_parent_brk(void) { return bound_parent_brk; }
 int em_x11_fork_bound_second_fork(void) { return bound_second_fork; }
 int em_x11_fork_bound_second_errno(void) { return bound_second_errno; }
-int em_x11_fork_bound_limit(void) { return forkable_kernel_arena_limit(); }
-int em_x11_fork_bound_arena(void) { return forkable_kernel_arena_bytes(); }
+int em_x11_fork_bound_limit(void) { return microkernel_arena_limit(); }
+int em_x11_fork_bound_arena(void) { return microkernel_arena_bytes(); }

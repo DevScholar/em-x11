@@ -19,16 +19,16 @@ if (parent._em_x11_relay_status() !== 2) {
   fail('parent did not stop at an exec');
 }
 
-const path = parent.UTF8ToString(parent._forkable_kernel_exec_path());
+const path = parent.UTF8ToString(parent._microkernel_exec_path());
 const argumentVector = [];
-for (let index = 0; index < parent._forkable_kernel_exec_argc(); index++) {
+for (let index = 0; index < parent._microkernel_exec_argc(); index++) {
   argumentVector.push(
-    parent.UTF8ToString(parent._forkable_kernel_exec_argv(index)),
+    parent.UTF8ToString(parent._microkernel_exec_argv(index)),
   );
 }
 const environment = [];
-for (let index = 0; index < parent._forkable_kernel_exec_envc(); index++) {
-  environment.push(parent.UTF8ToString(parent._forkable_kernel_exec_env(index)));
+for (let index = 0; index < parent._microkernel_exec_envc(); index++) {
+  environment.push(parent.UTF8ToString(parent._microkernel_exec_env(index)));
 }
 
 const modules = new Map([['/bin/reader', () => import('./child.mjs')]]);
@@ -40,16 +40,16 @@ const { default: createChild } = await loadModule();
 const child = await createChild();
 
 let readRelays = 0;
-for (let index = 0; index < parent._forkable_kernel_exec_fd_count(); index++) {
-  const fd = parent._forkable_kernel_exec_fd(index);
-  const mode = parent._forkable_kernel_exec_fd_mode(index);
-  const token = parent._forkable_kernel_exec_fd_token(index);
+for (let index = 0; index < parent._microkernel_exec_fd_count(); index++) {
+  const fd = parent._microkernel_exec_fd(index);
+  const mode = parent._microkernel_exec_fd_mode(index);
+  const token = parent._microkernel_exec_fd_token(index);
   if (mode === 1) {
-    child._forkable_kernel_attach_relay_read(fd, token);
+    child._microkernel_attach_relay_read(fd, token);
     readRelays++;
   }
   if (mode === 2) {
-    child._forkable_kernel_attach_relay(fd, token);
+    child._microkernel_attach_relay(fd, token);
   }
 }
 if (readRelays === 0) {
@@ -58,34 +58,34 @@ if (readRelays === 0) {
 
 const block = [path, ...argumentVector, '', ...environment, '', ''].join('\0');
 const bytes = new TextEncoder().encode(block);
-child.HEAPU8.set(bytes, child._forkable_kernel_argument_block());
+child.HEAPU8.set(bytes, child._microkernel_argument_block());
 let childCode = child._em_x11_child_main(bytes.length);
 
 for (let guard = 0; guard < 8; guard++) {
   const status = child._em_x11_child_status();
   if (status === 4) {
-    const size = child._forkable_kernel_read_size();
-    const address = child._forkable_kernel_read_address();
-    const token = child._forkable_kernel_read_token();
-    const accepted = parent._forkable_kernel_host_read(token, size);
+    const size = child._microkernel_read_size();
+    const address = child._microkernel_read_address();
+    const token = child._microkernel_read_token();
+    const accepted = parent._microkernel_host_read(token, size);
     if (accepted > 0) {
-      const staging = parent._forkable_kernel_host_buffer();
+      const staging = parent._microkernel_host_buffer();
       const payload = parent.HEAPU8.slice(staging, staging + accepted);
       child.HEAPU8.set(payload, address);
     }
-    child._forkable_kernel_read_complete(accepted);
-    childCode = child._forkable_kernel_resume();
+    child._microkernel_read_complete(accepted);
+    childCode = child._microkernel_resume();
     continue;
   }
   if (status === 3) {
-    const size = child._forkable_kernel_write_size();
-    const address = child._forkable_kernel_write_address();
-    const token = child._forkable_kernel_write_token();
+    const size = child._microkernel_write_size();
+    const address = child._microkernel_write_address();
+    const token = child._microkernel_write_token();
     const payload = child.HEAPU8.slice(address, address + size);
-    parent.HEAPU8.set(payload, parent._forkable_kernel_host_buffer());
-    const accepted = parent._forkable_kernel_host_write(token, size);
-    child._forkable_kernel_write_complete(accepted);
-    childCode = child._forkable_kernel_resume();
+    parent.HEAPU8.set(payload, parent._microkernel_host_buffer());
+    const accepted = parent._microkernel_host_write(token, size);
+    child._microkernel_write_complete(accepted);
+    childCode = child._microkernel_resume();
     continue;
   }
   break;

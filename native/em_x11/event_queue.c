@@ -481,6 +481,7 @@ int XMaskEvent(Display* dpy, long event_mask, XEvent* ev) {
 
 EMSCRIPTEN_KEEPALIVE
 int em_x11_pump_step(Display* display) {
+  em_x11_apply_pending_screen_size();
   em_x11_deliver_pending_signals();
   return (int)em_x11_event_queue_size(display);
 }

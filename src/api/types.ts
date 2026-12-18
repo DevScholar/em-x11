@@ -32,10 +32,19 @@ export interface CreateEmX11Options {
   /** DOM parent for an auto-created canvas. Ignored if `canvas` is
    *  provided or running in a worker. */
   parent?: HTMLElement;
+  /** Screen container. With `autoResize` on, this element's client size
+   *  drives the canvas and the X screen through a ResizeObserver. Two
+   *  instances with different containers resize independently. */
+  container?: HTMLElement;
   /** Logical (CSS) width of the X screen. Default 1024. */
   width?: number;
   /** Logical (CSS) height of the X screen. Default 768. */
   height?: number;
+  /** Follow the screen container: resize the canvas and the X screen to
+   *  the container's client size. Without a container the canvas parent
+   *  is observed, and a host with no DOM parent follows the browser
+   *  viewport. Default false. */
+  autoResize?: boolean;
   /** Optional dynamic-loader adapter. Required for `em.dlopen()`;
    *  pyodide-tk supplies a wrapper around `loadDynlib` here. tcldide's
    *  static-archive build leaves it unset. */
@@ -166,6 +175,10 @@ export interface EmX11Display {
   readonly width: number;
   readonly height: number;
   readonly rootWindowId: number;
+  /** Resize the X screen and the canvas. Root ConfigureNotify and
+   *  RRScreenChangeNotify follow for subscribed clients, and a client
+   *  blocked in poll() wakes with the new size. */
+  resize(width: number, height: number): void;
   /** Resolves once a SubstructureRedirectMask has landed on `winId`
    *  (typically the root window, set by twm). Demos that compose a
    *  WM with managed clients must `await` this between spawning the

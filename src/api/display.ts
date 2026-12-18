@@ -81,6 +81,15 @@ export class DisplayNamespace implements EmX11Display {
     return this.host.canvas.cssHeight;
   }
 
+  /** Resize this instance's X screen and canvas together. Other
+   *  EmX11 instances on the page keep their own size. Clients of this
+   *  Host that subscribe receive a root ConfigureNotify plus an
+   *  RRScreenChangeNotify, and a client blocked in poll() wakes and
+   *  re-probes with the new size. */
+  resize(width: number, height: number): void {
+    this.host.resizeScreen(width, height);
+  }
+
   get rootWindowId(): number {
     return this.host.getRootWindow();
   }

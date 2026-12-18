@@ -135,6 +135,15 @@ void em_x11_wait_set_yield(EmX11WaitYield fn);
  * on an endless wait, since nothing else could end it. */
 void em_x11_wait_set_host_wakeable(bool wakeable);
 
+/* Optional hook that applies the owning Host's screen size to this
+ * client's Display. The X11 build registers it at XOpenDisplay. The
+ * Tcl-only build leaves it null. The wait core runs it before every
+ * probe, including the probe right after a suspension resumes, so a
+ * client blocked in poll() sees a resize without being entered while
+ * its stack is suspended. */
+typedef void (*EmX11ScreenApply)(void);
+void em_x11_wait_set_screen_apply(EmX11ScreenApply fn);
+
 double em_x11_wait_now_ms(void);
 unsigned int em_x11_wait_interval_ms(double remaining_ms);
 

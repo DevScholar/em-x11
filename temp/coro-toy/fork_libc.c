@@ -1,11 +1,11 @@
 #include <string.h>
 
-extern int forkable_fork(void);
+extern int microkernel_fork(void);
 extern void forkable_suspend(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_exit(int pid);
-extern int forkable_kernel_private_regions(void);
-extern int forkable_kernel_private_size(void);
+extern int microkernel_run(void *root);
+extern int microkernel_exit(int pid);
+extern int microkernel_private_regions(void);
+extern int microkernel_private_size(void);
 extern void *process_main_coro(int initial) __asm__("process_main.coro");
 
 // The last two next steps on the roadmap at once. A suspend point sits in a
@@ -21,7 +21,7 @@ static int measure(const char *text) {
 
 int process_main(int initial) {
   process_counter = measure("abcdef");
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
     process_counter += 2;
     return process_counter;
@@ -30,7 +30,7 @@ int process_main(int initial) {
   return process_counter;
 }
 
-int forkable_run(int initial) {
+int microkernel_state_run(int initial) {
   void *root = process_main_coro(initial);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }

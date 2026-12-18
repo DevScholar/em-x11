@@ -4,11 +4,11 @@ const wasmPath = process.argv[2];
 const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {});
 const wasm = instance.exports;
 
-const parentExit = wasm.forkable_run(5);
-const childExit = wasm.forkable_kernel_exit(2);
-const parentDepth = wasm.forkable_kernel_max_depth(1);
-const childDepth = wasm.forkable_kernel_max_depth(2);
-const depthOverflow = wasm.forkable_kernel_debug_depth();
+const parentExit = wasm.microkernel_state_run(5);
+const childExit = wasm.microkernel_exit(2);
+const parentDepth = wasm.microkernel_max_depth(1);
+const childDepth = wasm.microkernel_max_depth(2);
+const depthOverflow = wasm.microkernel_debug_depth();
 
 console.log(`parent exit ${parentExit}`);
 console.log(`child exit ${childExit}`);

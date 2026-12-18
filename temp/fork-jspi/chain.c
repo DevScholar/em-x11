@@ -4,9 +4,9 @@
 
 #include <emscripten.h>
 
-extern int forkable_fork(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_exit(int pid);
+extern int microkernel_fork(void);
+extern int microkernel_run(void *root);
+extern int microkernel_exit(int pid);
 extern void *fork_then_jspi_coro(int initial) __asm__("fork_then_jspi.coro");
 extern void *jspi_then_fork_coro(int initial) __asm__("jspi_then_fork.coro");
 
@@ -20,7 +20,7 @@ int jspi_pause(int value) {
 // Fork first, then park through JSPI inside the same frame function.
 int fork_then_jspi(int initial) {
   chain_counter = initial;
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   int resumed = jspi_pause(chain_counter);
   if (pid == 0) {
     chain_counter = resumed + 1;
@@ -34,7 +34,7 @@ int fork_then_jspi(int initial) {
 int jspi_then_fork(int initial) {
   chain_counter = initial;
   int warmed = jspi_pause(chain_counter);
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
     chain_counter = warmed + 3;
     return chain_counter;
@@ -46,14 +46,14 @@ int jspi_then_fork(int initial) {
 // Parent and child exit codes packed as parent * 100 + child.
 int em_x11_chain_fork_then_jspi(void) {
   void *root = fork_then_jspi_coro(10);
-  int parent = forkable_kernel_run(root);
-  int child = forkable_kernel_exit(2);
+  int parent = microkernel_run(root);
+  int child = microkernel_exit(2);
   return parent * 100 + child;
 }
 
 int em_x11_chain_jspi_then_fork(void) {
   void *root = jspi_then_fork_coro(20);
-  int parent = forkable_kernel_run(root);
-  int child = forkable_kernel_exit(2);
+  int parent = microkernel_run(root);
+  int child = microkernel_exit(2);
   return parent * 100 + child;
 }

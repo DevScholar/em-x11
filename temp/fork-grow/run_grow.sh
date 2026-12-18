@@ -40,7 +40,7 @@ grep -q "define ptr @grow_probe.coro" transformed.ll \
   || { echo "FAIL the grow probe was not turned into a coroutine"; exit 1; }
 body=$(awk "/^define.*@grow_probe[.]coro[(]/,/^}/" transformed.ll)
 case "$body" in
-  *"@forkable_kernel_request_wait"*) : ;;
+  *"@microkernel_request_wait"*) : ;;
   *) echo "FAIL the grow probe lost its wait request"; exit 1 ;;
 esac
 echo "PASS the grow probe kept a frame and a wait request"

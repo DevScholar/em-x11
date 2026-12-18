@@ -7,7 +7,7 @@
 // short. A plain spin in the kernel is the fallback for a build without this
 // library.
 addToLibrary({
-  forkable_host_sleep_milliseconds: function (milliseconds) {
+  microkernel_host_sleep_milliseconds: function (milliseconds) {
     if (!(milliseconds > 0)) {
       return;
     }

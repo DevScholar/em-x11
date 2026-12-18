@@ -18,11 +18,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_resume(void);
-extern int forkable_kernel_run_status(void);
-extern void forkable_kernel_complete_exec(int code);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
+extern int microkernel_resume(void);
+extern int microkernel_run_status(void);
+extern void microkernel_complete_exec(int code);
 extern void forkable_suspend(void);
 extern void *prog_signal_coro(int initial) __asm__("prog_signal.coro");
 
@@ -67,16 +67,16 @@ int prog_signal(int initial) {
 }
 
 int em_x11_signal_start(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = prog_signal_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
-int em_x11_signal_status(void) { return forkable_kernel_run_status(); }
+int em_x11_signal_status(void) { return microkernel_run_status(); }
 
-int em_x11_signal_resume(void) { return forkable_kernel_resume(); }
+int em_x11_signal_resume(void) { return microkernel_resume(); }
 
 int em_x11_signal_finish(int code) {
-  forkable_kernel_complete_exec(code);
-  return forkable_kernel_resume();
+  microkernel_complete_exec(code);
+  return microkernel_resume();
 }

@@ -58,6 +58,25 @@ pnpm --filter @devscholar/pyodide-tk run acceptance:dialog
 `CHROME` overrides the browser binary and `ACCEPTANCE_ARTIFACTS` the
 screenshot directory.
 
+## IDLE
+
+Pyodide removes `idlelib` from its standard library archive through
+`PYZIP_EXCLUDE_FILES` in the xbuildenv `Makefile.envs`. Putting it back into
+`python_stdlib.zip` is not enough. `idlelib.tree` looks for an `Icons`
+directory next to its own `__file__` and raises `RuntimeError` when the module
+comes from a zip, so the build ships idlelib as real files in `python.tar`
+alongside `tkinter`.
+
+```bash
+make cpython-src
+pnpm --filter @devscholar/pyodide-tk run stage-assets
+pnpm --filter @devscholar/pyodide-tk run acceptance:idle
+```
+
+`examples/idle-acceptance/demo.py` runs `python -m idlelib`, reports whether a
+Tk window appeared, and opens a tkinter message box on top of it for the
+driver to click.
+
 # Known Issues
 
 These are known issues that remain unresolved despite repeated attempts.

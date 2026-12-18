@@ -56,7 +56,18 @@ import type {
   ShapeRect,
 } from '../types/emscripten.js';
 
-export type HostOptions = RootCanvasOptions;
+export interface HostOptions extends RootCanvasOptions {
+  /** Screen container. When autoResize is on, the container's client
+   *  size drives the canvas and the X screen. Each Host observes its own
+   *  container, so two instances on one page resize independently. */
+  container?: HTMLElement | null;
+  /** Follow the screen container. When true the canvas and the X screen
+   *  take the container's client size, updated by a ResizeObserver. With
+   *  no container the canvas parent is observed, and a host with no DOM
+   *  parent falls back to the browser viewport. Off by default so
+   *  fixed-size demos and headless probes keep the size they asked for. */
+  autoResize?: boolean;
+}
 
 export class Host implements EmX11Host {
   readonly canvas: RootCanvas;
@@ -83,6 +94,7 @@ export class Host implements EmX11Host {
 
   constructor(options: HostOptions = {}) {
     this.canvas = new RootCanvas(options);
+    this.resizeContainer = options.container ?? null;
 
     /* Construction order matters when a manager calls a sibling at
      * construction time. Most don't -- they only reach into siblings
@@ -124,6 +136,18 @@ export class Host implements EmX11Host {
 
     this.window.installSharedRoot();
 
+    /* This instance's size. The C bridge reads it through getScreenSize,
+     * so a client always applies the size of the Host it belongs to and
+     * no page-level slot is involved. */
+    this.screenSize = {
+      width: this.canvas.cssWidth,
+      height: this.canvas.cssHeight,
+    };
+
+    /* Opt-in container following. Installed after the root window exists
+     * so the first resize can configure it. */
+    if (options.autoResize) this.enableAutoResize();
+
     /* installSharedRoot depends on canvas, renderer, connection, and gc
      * being initialised above. If this assertion fires, a field init was
      * moved after installSharedRoot — reorder it back. */
@@ -151,6 +175,127 @@ export class Host implements EmX11Host {
     this.devices.dispose();
     this.textInput.dispose();
     this.keyboardLock.disable();
+    if (this.autoResizeListener) {
+      window.removeEventListener('resize', this.autoResizeListener);
+      this.autoResizeListener = null;
+    }
+    if (this.autoResizeObserver) {
+      this.autoResizeObserver.disconnect();
+      this.autoResizeObserver = null;
+    }
+  }
+
+  /** Current size of this Host's X screen. Read by the C bridge that a
+   *  suspended client runs when it resumes, and by diagnostics. Never
+   *  shared between instances. */
+  getScreenSize(): { width: number; height: number } {
+    return { width: this.screenSize.width, height: this.screenSize.height };
+  }
+
+  /** Screen size of this instance. Updated by resizeScreen only. */
+  private screenSize: { width: number; height: number };
+
+  /** Container this Host follows when autoResize is on. Null means the
+   *  canvas parent, and with no parent the browser viewport. */
+  private readonly resizeContainer: HTMLElement | null;
+
+  /** Observes the screen container. Owned by this Host only. */
+  private autoResizeObserver: ResizeObserver | null = null;
+
+  /** Fallback viewport listener, used only when there is no container and
+   *  no canvas parent. */
+  private autoResizeListener: (() => void) | null = null;
+
+  private enableAutoResize(): void {
+    if (this.canvas.headless) return;
+    const surface = this.canvas.surface;
+    const parent =
+      this.resizeContainer ??
+      (typeof HTMLElement !== 'undefined' && surface instanceof HTMLElement
+        ? surface.parentElement
+        : null);
+    if (parent && typeof ResizeObserver !== 'undefined') {
+      this.autoResizeObserver = new ResizeObserver(() => {
+        this.applyContainerSize(parent);
+      });
+      this.autoResizeObserver.observe(parent);
+      this.applyContainerSize(parent);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    const apply = (): void => {
+      this.resizeScreen(window.innerWidth, window.innerHeight);
+    };
+    this.autoResizeListener = apply;
+    window.addEventListener('resize', apply);
+    apply();
+  }
+
+  private applyContainerSize(container: HTMLElement): void {
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (width > 0 && height > 0) this.resizeScreen(width, height);
+  }
+
+  /** Resize the X screen. The canvas becomes width x height, the root
+   *  window follows, every client's Display learns the new size through
+   *  em_x11_screen_resize, and suspended waits are woken so a client
+   *  blocked in poll() re-probes with the new size.
+   *
+   *  This instance's size is recorded before the per-client calls. A
+   *  client whose wasm stack is mid-suspension may refuse the direct
+   *  entry; its wait core then reads the instance size on resume, so the
+   *  resize is never lost. */
+  resizeScreen(width: number, height: number): void {
+    const nextWidth = Math.max(1, Math.round(width));
+    const nextHeight = Math.max(1, Math.round(height));
+    if (
+      nextWidth === this.canvas.cssWidth &&
+      nextHeight === this.canvas.cssHeight
+    ) {
+      return;
+    }
+    this.canvas.resize(nextWidth, nextHeight);
+    this.window.onConfigure(
+      0,
+      this.window.getRootWindow(),
+      0,
+      0,
+      nextWidth,
+      nextHeight,
+    );
+
+    const nextSize = { width: nextWidth, height: nextHeight };
+    this.screenSize = nextSize;
+
+    for (const conn of this.connection.values()) {
+      if (!conn.module) continue;
+      try {
+        conn.module.ccall(
+          'em_x11_screen_resize',
+          null,
+          ['number', 'number'],
+          [nextWidth, nextHeight],
+        );
+      } catch {
+        /* Missing export in an older build, or a stack that is suspended
+         * right now. The instance size is applied on resume. */
+      }
+    }
+
+    this.wakeSuspendedClients();
+    this.renderer.composeNow();
+  }
+
+  /** Resolve every live JSPI suspension without entering any wasm stack.
+   *  This mirrors em_x11_wait_wake() on the JS side and is the only safe
+   *  way to wake a client whose stack is currently suspended. */
+  private wakeSuspendedClients(): void {
+    const waiters = (globalThis as Record<string, unknown>)['emX11WakeWaiters'] as
+      | Array<(woken: number) => void>
+      | undefined;
+    if (!waiters) return;
+    for (const wake of waiters.slice()) wake(1);
   }
 
   /** Install this Host under Module?.['emX11Host'] (flat Module property,
@@ -260,6 +405,7 @@ export class Host implements EmX11Host {
   /* -- EmX11Host: lifecycle --------------------------------------------- */
 
   onInit(screenWidth: number, screenHeight: number): void {
+    this.renderer.clearXorOverlay();
     this.gc.onInit(screenWidth, screenHeight);
   }
   openDisplay(rawModule: { ccall: (...args: unknown[]) => unknown }): { connId: number; xidBase: number; xidMask: number } {
@@ -273,6 +419,14 @@ export class Host implements EmX11Host {
   }
   getWindowChildren(parent: number): number[] {
     return this.window.childrenOf(parent);
+  }
+
+  /** Parent of `id` in the host's cross-connection tree, or 0 (None) for
+   *  the root and unknown ids. XQueryTree hands this back to clients;
+   *  Tk's reparent walk needs it to stop at the root when a WM owns the
+   *  client's frame. */
+  getWindowParent(id: number): number {
+    return this.renderer.windows.get(id)?.parent ?? 0;
   }
   getPointerXY(): Point {
     return this.devices.getPointerXY();
@@ -436,9 +590,19 @@ export class Host implements EmX11Host {
   }
   onDrawLine(
     id: number, x1: number, y1: number, x2: number, y2: number,
-    color: number, lineWidth: number,
+    color: number, lineWidth: number, gcFunction: number, subwindowMode: number,
   ): void {
-    this.gc.onDrawLine(id, x1, y1, x2, y2, color, lineWidth);
+    this.gc.onDrawLine(
+      id, x1, y1, x2, y2, color, lineWidth, gcFunction, subwindowMode,
+    );
+  }
+  onDrawXorRect(
+    id: number, x1: number, y1: number, x2: number, y2: number,
+    color: number, lineWidth: number, subwindowMode: number,
+  ): void {
+    this.gc.onDrawXorRect(
+      id, x1, y1, x2, y2, color, lineWidth, subwindowMode,
+    );
   }
   onDrawArc(
     id: number, x: number, y: number, w: number, h: number,

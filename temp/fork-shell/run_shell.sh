@@ -135,11 +135,11 @@ if grep -q "forkable_suspend" "$REPO_ROOT/temp/fork-shell/shell.c" \
   echo "FAIL a suspend marker is still in the source"
   exit 1
 fi
-for request in forkable_kernel_request_fork forkable_kernel_pipe \
-               forkable_kernel_dup2 forkable_kernel_request_wait \
-               forkable_kernel_request_poll forkable_kernel_close \
-               forkable_kernel_request_open forkable_kernel_lseek \
-               forkable_kernel_request_unlink; do
+for request in microkernel_request_fork microkernel_pipe \
+               microkernel_dup2 microkernel_request_wait \
+               microkernel_request_poll microkernel_close \
+               microkernel_request_open microkernel_lseek \
+               microkernel_request_unlink; do
   if ! grep -q "@$request(" child-transformed.ll; then
     echo "FAIL the kernel call $request is missing"
     exit 1
@@ -147,11 +147,11 @@ for request in forkable_kernel_request_fork forkable_kernel_pipe \
 done
 # Two stages on the first line and one on the second are programs from the path
 # table, so the script runner hands the instance over.
-if ! grep -q "call void @forkable_kernel_request_exec_path(" child-transformed.ll; then
+if ! grep -q "call void @microkernel_request_exec_path(" child-transformed.ll; then
   echo "FAIL a program stage does not hand the instance over"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_exec_path(" shell-transformed.ll; then
+if ! grep -q "call void @microkernel_request_exec_path(" shell-transformed.ll; then
   echo "FAIL the shell does not hand the instance over"
   exit 1
 fi
@@ -183,7 +183,7 @@ if ! grep -q "call ptr @prog_spawn.coro" spawn-transformed.ll; then
   echo "FAIL the program that starts a program is not a coroutine"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_exec_path(" spawn-transformed.ll; then
+if ! grep -q "call void @microkernel_request_exec_path(" spawn-transformed.ll; then
   echo "FAIL the nested exec was not lowered"
   exit 1
 fi
@@ -195,7 +195,7 @@ if ! grep -q "call ptr @prog_filenest.coro" filenest-transformed.ll; then
   echo "FAIL the program that hands a file to a nested program is not a coroutine"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_exec_path(" filenest-transformed.ll; then
+if ! grep -q "call void @microkernel_request_exec_path(" filenest-transformed.ll; then
   echo "FAIL the nested file exec was not lowered"
   exit 1
 fi
@@ -203,7 +203,7 @@ if ! grep -q "call ptr @prog_fileleaf.coro" fileleaf-transformed.ll; then
   echo "FAIL the leaf program is not a coroutine"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_exec_path(" fileleaf-transformed.ll; then
+if ! grep -q "call void @microkernel_request_exec_path(" fileleaf-transformed.ll; then
   echo "FAIL the fourth instance exec was not lowered"
   exit 1
 fi
@@ -211,37 +211,37 @@ if ! grep -q "call ptr @prog_deep.coro" deep-transformed.ll; then
   echo "FAIL the fourth program is not a coroutine"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_open(" deep-transformed.ll; then
+if ! grep -q "call void @microkernel_request_open(" deep-transformed.ll; then
   echo "FAIL the fourth instance open was not lowered to a request"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_unlink(" deep-transformed.ll; then
+if ! grep -q "call void @microkernel_request_unlink(" deep-transformed.ll; then
   echo "FAIL the fourth instance unlink was not lowered to a request"
   exit 1
 fi
-if ! grep -q "forkable_kernel_lseek" fileleaf-transformed.ll; then
+if ! grep -q "microkernel_lseek" fileleaf-transformed.ll; then
   echo "FAIL the leaf lseek was not lowered to the kernel"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_open(" child-transformed.ll; then
+if ! grep -q "call void @microkernel_request_open(" child-transformed.ll; then
   echo "FAIL open was not lowered to the kernel file table"
   exit 1
 fi
-if ! grep -q "forkable_kernel_lseek" child-transformed.ll; then
+if ! grep -q "microkernel_lseek" child-transformed.ll; then
   echo "FAIL lseek was not lowered to the kernel file table"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_unlink(" child-transformed.ll; then
+if ! grep -q "call void @microkernel_request_unlink(" child-transformed.ll; then
   echo "FAIL unlink was not lowered to the kernel file table"
   exit 1
 fi
 # A program that another instance started cannot reach the name table, so its
 # open and unlink must become requests too.
-if ! grep -q "call void @forkable_kernel_request_open(" fileleaf-transformed.ll; then
+if ! grep -q "call void @microkernel_request_open(" fileleaf-transformed.ll; then
   echo "FAIL the nested open was not lowered to a request"
   exit 1
 fi
-if ! grep -q "call void @forkable_kernel_request_unlink(" fileleaf-transformed.ll; then
+if ! grep -q "call void @microkernel_request_unlink(" fileleaf-transformed.ll; then
   echo "FAIL the nested unlink was not lowered to a request"
   exit 1
 fi
@@ -252,112 +252,112 @@ printf '{"type":"module"}\n' > package.json
 # Every module can stop for an exec and every module carries relayed bytes, so
 # the common export set is the same for all of them except the entry point.
 SHELL_EXPORTS=_em_x11_shell_start,_em_x11_shell_status,_em_x11_shell_finish
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_path,_forkable_kernel_exec_argc
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_argv,_forkable_kernel_exec_envc
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_env,_forkable_kernel_exec_fd_count
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_fd,_forkable_kernel_exec_fd_mode
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_fd_token
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_used
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_count
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_peak
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_path,_forkable_kernel_exec_slot_argc
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_argv
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_envc
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_env
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd_count
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd_mode
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd_token
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd_offset
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exec_slot_fd_file_size
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_attach_file_remote
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_read
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_write
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_hold
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_file_read_complete
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_file_write_complete
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_file_read_offset
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_file_write_offset
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_buffer,_forkable_kernel_host_read
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_write,_forkable_kernel_resume
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_wake_writer,_forkable_kernel_pipe_space
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_relay_stalls,_forkable_kernel_relay_wakes
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_enable_host_names
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_name,_forkable_kernel_open_flags
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_open
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_unlink
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_find
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_file_size
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_open_complete
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_open_local_complete
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_unlink_complete
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_wake_reader
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_register_host_reader
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_unregister_host_reader
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_wake_count
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_wake_token
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_host_wake_reset
-SHELL_EXPORTS=$SHELL_EXPORTS,_forkable_kernel_exit
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_path,_microkernel_exec_argc
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_argv,_microkernel_exec_envc
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_env,_microkernel_exec_fd_count
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_fd,_microkernel_exec_fd_mode
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_fd_token
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_used
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_count
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_peak
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_path,_microkernel_exec_slot_argc
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_argv
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_envc
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_env
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd_count
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd_mode
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd_token
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd_offset
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exec_slot_fd_file_size
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_attach_file_remote
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_read
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_write
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_hold
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_file_read_complete
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_file_write_complete
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_file_read_offset
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_file_write_offset
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_buffer,_microkernel_host_read
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_write,_microkernel_resume
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_wake_writer,_microkernel_pipe_space
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_relay_stalls,_microkernel_relay_wakes
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_enable_host_names
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_name,_microkernel_open_flags
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_open
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_unlink
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_find
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_file_size
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_open_complete
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_open_local_complete
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_unlink_complete
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_wake_reader
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_register_host_reader
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_unregister_host_reader
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_wake_count
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_wake_token
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_host_wake_reset
+SHELL_EXPORTS=$SHELL_EXPORTS,_microkernel_exit
 
 PROGRAM_EXPORTS=_em_x11_program_main,_em_x11_program_status
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_argument_block
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_argument_capacity
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_attach_relay
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_attach_relay_read
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_read_size,_forkable_kernel_read_address
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_read_token,_forkable_kernel_read_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_write_size,_forkable_kernel_write_address
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_write_token,_forkable_kernel_write_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_resume,_forkable_kernel_complete_exec
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_complete_exec_slot
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_path,_forkable_kernel_exec_argc
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_argv,_forkable_kernel_exec_envc
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_env,_forkable_kernel_exec_fd_count
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_fd,_forkable_kernel_exec_fd_mode
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_fd_token
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_used
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_count
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_peak
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_path,_forkable_kernel_exec_slot_argc
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_argv
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_envc
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_env
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd_count
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd_mode
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd_token
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd_offset
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exec_slot_fd_file_size
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_attach_file_remote
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_read
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_write
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_hold
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_file_read_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_file_write_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_file_read_offset
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_file_write_offset
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_buffer,_forkable_kernel_host_read
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_write,_forkable_kernel_wake_writer
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_pipe_space
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_relay_stalls,_forkable_kernel_relay_wakes
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_enable_host_names
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_name,_forkable_kernel_open_flags
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_open
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_unlink
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_find
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_file_size
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_open_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_open_local_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_unlink_complete
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_wake_reader
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_register_host_reader
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_unregister_host_reader
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_wake_count
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_wake_token
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_host_wake_reset
-PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_forkable_kernel_exit
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_argument_block
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_argument_capacity
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_attach_relay
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_attach_relay_read
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_read_size,_microkernel_read_address
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_read_token,_microkernel_read_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_write_size,_microkernel_write_address
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_write_token,_microkernel_write_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_resume,_microkernel_complete_exec
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_complete_exec_slot
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_path,_microkernel_exec_argc
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_argv,_microkernel_exec_envc
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_env,_microkernel_exec_fd_count
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_fd,_microkernel_exec_fd_mode
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_fd_token
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_used
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_count
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_peak
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_path,_microkernel_exec_slot_argc
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_argv
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_envc
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_env
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd_count
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd_mode
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd_token
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd_offset
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exec_slot_fd_file_size
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_attach_file_remote
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_read
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_write
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_hold
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_file_read_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_file_write_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_file_read_offset
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_file_write_offset
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_buffer,_microkernel_host_read
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_write,_microkernel_wake_writer
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_pipe_space
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_relay_stalls,_microkernel_relay_wakes
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_enable_host_names
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_name,_microkernel_open_flags
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_open
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_unlink
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_find
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_file_size
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_open_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_open_local_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_unlink_complete
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_wake_reader
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_register_host_reader
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_unregister_host_reader
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_wake_count
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_wake_token
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_host_wake_reset
+PROGRAM_EXPORTS=$PROGRAM_EXPORTS,_microkernel_exit
 
 emcc shell-transformed.bc -o shell.mjs --no-entry \
   -sEXPORTED_FUNCTIONS="$SHELL_EXPORTS" \

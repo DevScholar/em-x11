@@ -34,7 +34,7 @@ for name in libc_wait libc_waitpid libc_nohang; do
     || { echo "FAIL $name was not turned into a coroutine"; exit 1; }
   body=$(awk "/^define.*@$name[.]coro[(]/,/^}/" transformed.ll)
   case "$body" in
-    *"@forkable_kernel_request_wait"*) : ;;
+    *"@microkernel_request_wait"*) : ;;
     *) echo "FAIL $name lost its wait request"; exit 1 ;;
   esac
 done

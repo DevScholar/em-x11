@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.20)
 #
 # Build products:
 #   - libX11.a         (CMake target: X11)         Xlib core + Xt/Xaw stubs + Tk shims
-#   - libXext.a        (CMake target: Xext)        XShape
+#   - libXext.a        (CMake target: Xext)        XShape, RandR screen change
 #   - libXrender.a     (CMake target: Xrender)     XRender
 #   - libfontconfig.a  (CMake target: fontconfig)  fontconfig shim
 #   - libXft.a         (CMake target: Xft)         Xft
@@ -105,7 +105,7 @@ set(EM_X11_X11_SOURCES
     em_x11/bridges.c
     em_x11/threading.c
 )
-set(EM_X11_XEXT_SOURCES       Xext/shape.c)
+set(EM_X11_XEXT_SOURCES       Xext/shape.c Xext/randr.c)
 set(EM_X11_XRENDER_SOURCES    render/render.c)
 set(EM_X11_FONTCONFIG_SOURCES em_x11/fc_stubs.c)
 set(EM_X11_XFT_SOURCES        em_x11/xft_bridge.c)

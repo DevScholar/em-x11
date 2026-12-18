@@ -28,6 +28,8 @@
     "probe": "bash tools/probes/run-all.sh",
     "probe:build": "node tools/probes/tk/artifacts.mjs --build",
     "probe:check": "node tools/probes/tk/artifacts.mjs --check",
+    "test:dialog:static": "node tests/static-dialog-acceptance.mjs",
+    "test:xor": "node tests/xor-overlay-probe.mjs",
     "dev": "vite",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

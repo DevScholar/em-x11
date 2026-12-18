@@ -36,8 +36,8 @@ emcc -emit-llvm -c "$KERNEL" -o kernel.bc
 "$LLVM_DIS" transformed.bc -o transformed.ll
 
 body=$(awk "/^define.*@prog_signals[.]coro[(]/,/^}/" transformed.ll)
-for request in forkable_kernel_signal forkable_kernel_kill \
-               forkable_kernel_raise forkable_kernel_request_read; do
+for request in microkernel_signal microkernel_kill \
+               microkernel_raise microkernel_request_read; do
   case "$body" in
     *"@$request"*) : ;;
     *) echo "FAIL the kernel call $request is missing"; exit 1 ;;

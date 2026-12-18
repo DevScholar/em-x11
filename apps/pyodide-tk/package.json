@@ -20,12 +20,13 @@
     "typecheck": "tsc --noEmit",
     "smoke:node": "node tests/node-load/smoke.mjs",
     "acceptance:dialog": "node tests/run-dialog-acceptance.mjs",
+    "acceptance:idle": "node tests/run-idle-acceptance.mjs",
     "stage-assets": "bash scripts/stage-assets.sh",
     "clean:all": "rimraf build dist node_modules ignored-area"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "pyodide": "314.0.0-alpha.1",
+    "pyodide": "314.0.8",
     "puppeteer": "^24.42.0",
     "typescript": "^5.4.0",
     "vite": "^5.4.0"

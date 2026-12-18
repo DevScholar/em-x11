@@ -3,8 +3,9 @@
 
 #include <X11/extensions/randr.h>
 
-/* Stub: em-x11 does not implement RandR extension. These declarations
- * satisfy compilation; the functions are no-ops at runtime. */
+/* Stub-level RandR: enough for a window manager to subscribe to screen
+ * size changes and to read the new size out of the event. Mode, output
+ * and CRTC queries are not implemented. */
 
 typedef struct {
     int type;
@@ -21,6 +22,8 @@ typedef struct {
     int height;
 } XRRScreenChangeNotifyEvent;
 
+Bool XRRQueryExtension(Display *dpy, int *event_base, int *error_base);
+Status XRRQueryVersion(Display *dpy, int *major, int *minor);
 void XRRSelectInput(Display *dpy, Window window, int mask);
 void XRRUpdateConfiguration(XEvent *event);
 

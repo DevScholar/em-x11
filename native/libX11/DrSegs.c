@@ -8,7 +8,7 @@
 int XDrawSegments(
   Display* display, Drawable d, GC gc, XSegment* segments, int nsegments) {
   (void)display;
-  if (!gc || gc_draw_disabled(gc) || !segments)
+  if (!gc || gc_line_disabled(gc) || !segments)
     return 0;
   for (int i = 0; i < nsegments; i++) {
     em_x11_js_draw_line((Window)d,
@@ -17,7 +17,9 @@ int XDrawSegments(
                         segments[i].x2,
                         segments[i].y2,
                         gc->foreground,
-                        gc->line_width);
+                        gc->line_width,
+                        gc->function,
+                        gc->subwindow_mode);
   }
   return 1;
 }

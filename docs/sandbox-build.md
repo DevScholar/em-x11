@@ -123,6 +123,20 @@ bash tools/probes/run-all.sh host wait
 | `app` | `bash tools/probes/tk/run-child.sh` | `createEmX11` plus `child_process.spawn` in a Worker, same suite including the evaluation queue |
 | `wait` | `bash tools/probes/wait/run.sh` | wait-core unit suite, no browser Host |
 | `base` | `bash tools/probes/base/run.sh` | Tcl-only runtime on its own, no Tk and no Host, including a pipe channel read through the notifier |
+| `screen` | `bash tools/probes/screen/run.sh` | dynamic screen size and window manager cooperation, see below |
+
+The screen suite builds `tools/probes/screen/screen-probe` and the page
+bundle from source, then boots a Host with `autoResize`, a screen
+container, twm and the C probe. It asserts that a root `ConfigureNotify`
+and an `RRScreenChangeNotify` reach the client, that the same RandR event
+reaches twm, that the `XQueryTree` parent chain ends at the root and
+that `XTranslateCoordinates` agrees with the twm frame origin. It then
+drags a Tk toplevel through twm's title bar and checks that the frame
+moves, that Tk's heartbeat keeps counting and that `winfo rootx/rooty`
+matches the frame position. A second Host on the same page gets its own
+container, and the suite checks that each instance follows its own
+container, that `display.resize` touches one instance only and that
+`dispose` removes one observer without disturbing the other.
 
 Each suite asks the OS for a free port through `tools/probes/lib.sh`
 unless `PORT` is set, and each run creates its own temporary directory

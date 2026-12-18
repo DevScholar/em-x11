@@ -48,24 +48,24 @@ grep -q "define ptr @prog_a.coro" parent-transformed.ll \
   || { echo "FAIL prog_a was not turned into a coroutine"; exit 1; }
 body=$(awk "/^define.*@prog_a[.]coro[(]/,/^}/" parent-transformed.ll)
 case "$body" in
-  *"@forkable_kernel_request_exec_path(ptr"*) : ;;
+  *"@microkernel_request_exec_path(ptr"*) : ;;
   *) echo "FAIL prog_a lost its path exec request"; exit 1 ;;
 esac
 case "$body" in
-  *"@forkable_kernel_request_exec(ptr"*)
+  *"@microkernel_request_exec(ptr"*)
     echo "FAIL prog_a used the image swap request instead of the instance request"
     exit 1 ;;
   *) : ;;
 esac
 case "$body" in
-  *"@forkable_kernel_request_fork"*) : ;;
+  *"@microkernel_request_fork"*) : ;;
   *) echo "FAIL prog_a lost its fork request"; exit 1 ;;
 esac
 echo "PASS the child asked for a path, an argument vector and an environment"
 
 grep -q "define ptr @prog_b.coro" child-transformed.ll \
   || { echo "FAIL prog_b was not turned into a coroutine"; exit 1; }
-if grep -q "call void @forkable_kernel_request_exec" child-transformed.ll; then
+if grep -q "call void @microkernel_request_exec" child-transformed.ll; then
   echo "FAIL the second module calls an exec request"
   exit 1
 fi
@@ -73,10 +73,10 @@ echo "PASS the second module is a plain program with its own frame"
 
 printf '{"type":"module"}\n' > package.json
 emcc parent-transformed.bc -o parent.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_exec_start,_em_x11_exec_status,_em_x11_exec_finish,_forkable_kernel_exec_path,_forkable_kernel_exec_argc,_forkable_kernel_exec_argv,_forkable_kernel_exec_envc,_forkable_kernel_exec_env \
+  -sEXPORTED_FUNCTIONS=_em_x11_exec_start,_em_x11_exec_status,_em_x11_exec_finish,_microkernel_exec_path,_microkernel_exec_argc,_microkernel_exec_argv,_microkernel_exec_envc,_microkernel_exec_env \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString
 emcc child-transformed.bc -o child.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_forkable_kernel_argument_block,_forkable_kernel_argument_capacity \
+  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_microkernel_argument_block,_microkernel_argument_capacity \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8
 
 cp "$REPO_ROOT/temp/fork-instance/run.mjs" run.mjs

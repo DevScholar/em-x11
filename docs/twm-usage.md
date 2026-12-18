@@ -154,8 +154,10 @@ the body. There is also an **icon manager** — see below.
 
 Two ways:
 
-- **Press-drag-release Button1 on the title bar.** The window follows
-  the pointer. Release where you want it.
+- **Press-drag-release Button1 on the title bar.** twm draws its outline
+  grid while you drag and moves the window when you release. The outline
+  is an XOR rubber band, so it inverts whatever is underneath and is
+  erased by redrawing the same grid at the old position.
 - **Hold Meta (Alt) + Button1** anywhere on the window body, then drag.
   Same effect — useful when the title bar is offscreen.
 

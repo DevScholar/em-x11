@@ -1,10 +1,10 @@
 #include <errno.h>
 #include <stdlib.h>
 
-extern int forkable_fork(void);
+extern int microkernel_fork(void);
 extern void forkable_suspend(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_exit(int pid);
+extern int microkernel_run(void *root);
+extern int microkernel_exit(int pid);
 extern void *process_main_coro(int initial) __asm__("process_main.coro");
 
 // libc keeps its state and its malloc arena outside the process image. The
@@ -21,7 +21,7 @@ int process_main(int initial) {
   srand(7);
   errno = 3;
 
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
     before_block[0] = 2;
     errno = 2;
@@ -34,7 +34,7 @@ int process_main(int initial) {
   return errno * 1000 + drawn * 100 + offset * 10 + before_block[0];
 }
 
-int forkable_run(int initial) {
+int microkernel_state_run(int initial) {
   void *root = process_main_coro(initial);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }

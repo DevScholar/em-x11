@@ -40,6 +40,9 @@ set(EM_X11_RUNTIME_HOOKS
     _em_x11_push_reparent_notify
     _em_x11_push_configure_notify
     _em_x11_pump_step
+    _em_x11_screen_resize
+    _em_x11_apply_pending_screen_size
+    _em_x11_randr_screen_changes
     _em_x11_wait_backend_is_sync
     _em_x11_wait_for_window_gone
     CACHE INTERNAL "Functions the host JS event router calls into via ccall"

@@ -16,13 +16,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern int forkable_fork(void);
+extern int microkernel_fork(void);
 extern void forkable_suspend(void);
-extern int forkable_waitpid(int pid, int *status, int options);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_arena_limit(void);
-extern int forkable_kernel_arena_refused(void);
-extern int forkable_kernel_arena_bytes(void);
+extern int microkernel_waitpid(int pid, int *status, int options);
+extern int microkernel_run(void *root);
+extern int microkernel_arena_limit(void);
+extern int microkernel_arena_refused(void);
+extern int microkernel_arena_bytes(void);
 extern void *heap_probe_coro(int initial) __asm__("heap_probe.coro");
 
 #define HEAP_SMALL_SIZE (32 * 1024)
@@ -74,7 +74,7 @@ int heap_probe(int initial) {
   }
   fill_block(small, HEAP_SMALL_SIZE, HEAP_PATTERN);
   heap_small_offset = (unsigned int)(small - &__heap_base);
-  int child = forkable_fork();
+  int child = microkernel_fork();
   if (child == 0) {
     // The child parks once, so the parent overwrites the block first and the
     // scan runs against the child image.
@@ -87,7 +87,7 @@ int heap_probe(int initial) {
   fill_block(small, HEAP_SMALL_SIZE, HEAP_OVERWRITE);
   forkable_suspend();
   int status = 0;
-  forkable_waitpid(child, &status, 0);
+  microkernel_waitpid(child, &status, 0);
   heap_small_result = (status >> 8) & 0xff;
 
   unsigned char *wide = malloc(HEAP_WIDE_SIZE);
@@ -96,7 +96,7 @@ int heap_probe(int initial) {
   }
   fill_block(wide, HEAP_WIDE_SIZE, HEAP_WIDE_PATTERN);
   heap_wide_offset = (unsigned int)(wide - &__heap_base);
-  child = forkable_fork();
+  child = microkernel_fork();
   if (child == 0) {
     forkable_suspend();
     return scan_child_block(wide, HEAP_WIDE_SIZE, HEAP_WIDE_PATTERN);
@@ -107,7 +107,7 @@ int heap_probe(int initial) {
   fill_block(wide, HEAP_WIDE_SIZE, HEAP_WIDE_OVERWRITE);
   forkable_suspend();
   status = 0;
-  forkable_waitpid(child, &status, 0);
+  microkernel_waitpid(child, &status, 0);
   heap_wide_result = (status >> 8) & 0xff;
 
   // The break is past the stride now, so the copy cannot hold this block and
@@ -119,7 +119,7 @@ int heap_probe(int initial) {
   fill_block(over, HEAP_OVER_SIZE, HEAP_OVER_PATTERN);
   heap_over_offset = (unsigned int)(over - &__heap_base);
   heap_over_errno = 0;
-  int third = forkable_fork();
+  int third = microkernel_fork();
   heap_over_fork = third;
   if (third == 0) {
     // No child is expected here. If one exists the cap moved without this
@@ -132,14 +132,14 @@ int heap_probe(int initial) {
   }
   if (third > 0) {
     status = 0;
-    forkable_waitpid(third, &status, 0);
+    microkernel_waitpid(third, &status, 0);
   }
   return heap_small_result + initial;
 }
 
 int em_x11_fork_heap_run(void) {
   void *root = heap_probe_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_heap_offset(void) { return (int)heap_small_offset; }
@@ -149,6 +149,6 @@ int em_x11_fork_heap_small_result(void) { return heap_small_result; }
 int em_x11_fork_heap_wide_result(void) { return heap_wide_result; }
 int em_x11_fork_heap_over_fork(void) { return heap_over_fork; }
 int em_x11_fork_heap_over_errno(void) { return heap_over_errno; }
-int em_x11_fork_heap_arena_peak(void) { return forkable_kernel_arena_bytes(); }
-int em_x11_fork_heap_arena_limit(void) { return forkable_kernel_arena_limit(); }
-int em_x11_fork_heap_arena_refused(void) { return forkable_kernel_arena_refused(); }
+int em_x11_fork_heap_arena_peak(void) { return microkernel_arena_bytes(); }
+int em_x11_fork_heap_arena_limit(void) { return microkernel_arena_limit(); }
+int em_x11_fork_heap_arena_refused(void) { return microkernel_arena_refused(); }

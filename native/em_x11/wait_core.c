@@ -166,6 +166,12 @@ void em_x11_wait_set_host_wakeable(bool wakeable) {
 #endif
 }
 
+/* Screen apply hook. Runs on every probe so a client that resumes from a
+ * suspension picks up a host resize that landed while it slept. */
+static EmX11ScreenApply g_screen_apply;
+
+void em_x11_wait_set_screen_apply(EmX11ScreenApply fn) { g_screen_apply = fn; }
+
 #if !EM_X11_HAVE_JSPI
 static bool g_missing_backend_reported;
 
@@ -321,6 +327,12 @@ static EmX11WaitStatus suspend_until_ready(const EmX11WaitSpec* spec) {
     if (spec->after_yield)
       spec->after_yield();
 
+    /* A host resize that landed while this stack slept is applied here,
+     * on the resumed wasm stack, before the probe decides whether the
+     * wait is done. */
+    if (g_screen_apply)
+      g_screen_apply();
+
     /* One bounded round of event work, then the probe. A timer flood can
      * make this round expensive but never unbounded, so the exit
      * condition is still observed on every wakeup. */
@@ -395,6 +407,8 @@ static EmX11WaitStatus run_wait(const EmX11WaitSpec* spec) {
   g_wake_pending = false;
 #endif
 
+  if (g_screen_apply)
+    g_screen_apply();
   if (spec->probe(spec->context))
     return EM_X11_WAIT_READY;
   if (spec->timeout_ms == 0)

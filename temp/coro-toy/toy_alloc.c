@@ -1,12 +1,12 @@
-static unsigned char forkable_heap[65536];
-static unsigned int forkable_offset;
+static unsigned char microkernel_heap[65536];
+static unsigned int microkernel_offset;
 
-void *forkable_alloc(int size) {
-  void *block = &forkable_heap[forkable_offset];
-  forkable_offset += (unsigned int)(size + 7) & ~7u;
+void *microkernel_alloc(int size) {
+  void *block = &microkernel_heap[microkernel_offset];
+  microkernel_offset += (unsigned int)(size + 7) & ~7u;
   return block;
 }
 
 // Programs without the fork kernel still register their frames. The calls are
 // noise here, so the placeholder does nothing.
-void forkable_register_frame(void *frame) { (void)frame; }
+void microkernel_register_frame(void *frame) { (void)frame; }

@@ -11,8 +11,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
 extern void *prog_a_coro(int initial) __asm__("prog_a.coro");
 
 #define PAYLOAD_SIZE 200
@@ -58,7 +58,7 @@ int em_x11_pipe_start(void) {
   for (int index = 0; index < PAYLOAD_SIZE; index++) {
     payload[index] = 'a' + index % 26;
   }
-  forkable_kernel_init();
+  microkernel_init();
   void *root = prog_a_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }

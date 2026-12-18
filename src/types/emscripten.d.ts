@@ -197,13 +197,22 @@ export interface EmX11Host {
    *  one set of compositor entries, one place to hang the
    *  SubstructureRedirect holder in Step 3. */
   getRootWindow(): number;
-  /** XQueryTree cross-conn: enumerate mapped children of `parent` in
-   *  bottom-to-top stacking order. Returns [] for an unknown / leaf
-   *  parent. Used by twm's RestartPreviousState walk after F_RESTART
-   *  respawn so the new wasm finds the still-mapped xeyes/xcalc
-   *  shells (xorg's XQueryTree would return them; our stub used to
-   *  return 0, leaving twm convinced root was empty). */
+  /** Current size of this Host's X screen. Read by the C bridge a
+   *  suspended client runs on resume; never shared between instances. */
+  getScreenSize(): { width: number; height: number };
+  /** XQueryTree cross-conn: enumerate children of `parent` in
+   *  bottom-to-top stacking order. Unmapped children are included, so a
+   *  client that walks the parent chain can also see the same tree from
+   *  below. Returns [] for an unknown / leaf parent. Used by twm's
+   *  RestartPreviousState walk after F_RESTART respawn so the new wasm
+   *  finds the still-mapped xeyes/xcalc shells (xorg's XQueryTree would
+   *  return them; our stub used to return 0, leaving twm convinced root
+   *  was empty). */
   getWindowChildren(parent: number): number[];
+  /** Parent of `id` in the host's cross-connection tree, or 0 (None) for
+   *  the root and unknown ids. XQueryTree reports this; Tk's reparent
+   *  walk needs a real parent when a window manager owns the frame. */
+  getWindowParent(id: number): number;
   onWindowCreate(
     connId: number,
     id: number,
@@ -302,6 +311,18 @@ export interface EmX11Host {
     y2: number,
     color: number,
     lineWidth: number,
+    gcFunction: number,
+    subwindowMode: number,
+  ): void;
+  onDrawXorRect(
+    id: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: number,
+    lineWidth: number,
+    subwindowMode: number,
   ): void;
   /** X arc: (x, y) is the bounding box top-left, (w, h) is the bounding
    *  box size, angle1/angle2 are in 1/64ths of a degree, counterclockwise

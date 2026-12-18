@@ -36,8 +36,8 @@ emcc -emit-llvm -c "$KERNEL" -o kernel.bc
   -o transformed.bc
 "$LLVM_DIS" transformed.bc -o transformed.ll
 
-for request in forkable_kernel_sigaction forkable_kernel_request_write \
-               forkable_kernel_request_read forkable_kernel_kill; do
+for request in microkernel_sigaction microkernel_request_write \
+               microkernel_request_read microkernel_kill; do
   if ! grep -q "@$request(" transformed.ll; then
     echo "FAIL the kernel call $request is missing"
     exit 1

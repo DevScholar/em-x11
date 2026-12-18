@@ -20,16 +20,16 @@ if (parent._em_x11_cloexec_status() !== 2) {
   fail('parent did not stop at an exec');
 }
 
-const path = parent.UTF8ToString(parent._forkable_kernel_exec_path());
+const path = parent.UTF8ToString(parent._microkernel_exec_path());
 const argumentVector = [];
-for (let index = 0; index < parent._forkable_kernel_exec_argc(); index++) {
+for (let index = 0; index < parent._microkernel_exec_argc(); index++) {
   argumentVector.push(
-    parent.UTF8ToString(parent._forkable_kernel_exec_argv(index)),
+    parent.UTF8ToString(parent._microkernel_exec_argv(index)),
   );
 }
 const environment = [];
-for (let index = 0; index < parent._forkable_kernel_exec_envc(); index++) {
-  environment.push(parent.UTF8ToString(parent._forkable_kernel_exec_env(index)));
+for (let index = 0; index < parent._microkernel_exec_envc(); index++) {
+  environment.push(parent.UTF8ToString(parent._microkernel_exec_env(index)));
 }
 
 const modules = new Map([['/bin/prog_b', () => import('./child.mjs')]]);
@@ -40,30 +40,30 @@ if (!loadModule) {
 const { default: createChild } = await loadModule();
 const child = await createChild();
 
-const exportedCount = parent._forkable_kernel_exec_fd_count();
+const exportedCount = parent._microkernel_exec_fd_count();
 for (let index = 0; index < exportedCount; index++) {
-  const fd = parent._forkable_kernel_exec_fd(index);
-  const mode = parent._forkable_kernel_exec_fd_mode(index);
-  const token = parent._forkable_kernel_exec_fd_token(index);
+  const fd = parent._microkernel_exec_fd(index);
+  const mode = parent._microkernel_exec_fd_mode(index);
+  const token = parent._microkernel_exec_fd_token(index);
   if (mode === 2) {
-    child._forkable_kernel_attach_relay(fd, token);
+    child._microkernel_attach_relay(fd, token);
   }
 }
 
 const block = [path, ...argumentVector, '', ...environment, '', ''].join('\0');
 const bytes = new TextEncoder().encode(block);
-child.HEAPU8.set(bytes, child._forkable_kernel_argument_block());
+child.HEAPU8.set(bytes, child._microkernel_argument_block());
 let childCode = child._em_x11_child_main(bytes.length);
 
 if (child._em_x11_child_status() === 3) {
-  const size = child._forkable_kernel_write_size();
-  const address = child._forkable_kernel_write_address();
-  const token = child._forkable_kernel_write_token();
+  const size = child._microkernel_write_size();
+  const address = child._microkernel_write_address();
+  const token = child._microkernel_write_token();
   const payload = child.HEAPU8.slice(address, address + size);
-  parent.HEAPU8.set(payload, parent._forkable_kernel_host_buffer());
-  const accepted = parent._forkable_kernel_host_write(token, size);
-  child._forkable_kernel_write_complete(accepted);
-  childCode = child._forkable_kernel_resume();
+  parent.HEAPU8.set(payload, parent._microkernel_host_buffer());
+  const accepted = parent._microkernel_host_write(token, size);
+  child._microkernel_write_complete(accepted);
+  childCode = child._microkernel_resume();
 }
 
 const parentCode = parent._em_x11_cloexec_finish(childCode);

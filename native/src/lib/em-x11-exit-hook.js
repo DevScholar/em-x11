@@ -1,6 +1,6 @@
-/* em-x11 exit hook — post-js that hooks Module.onExit so the host
- * tears down owned windows and pushes DestroyNotify to cross-conn parents
- * (twm) before the wasm module unwinds.
+/* em-x11 exit hook — post-js that closes the exiting module's connection so
+ * the host tears down its windows and pushes DestroyNotify to cross-conn
+ * parents (twm) before the wasm module unwinds.
  *
  * In JSPI builds, Emscripten instantiates the wasm module before post-js
  * runs, so wasmImports._exit/exit are already captured by the wasm instance
@@ -10,18 +10,19 @@
  * (fork.c) is never reached because C exit() calls wasmImports.exit
  * directly, never touching the C _exit() symbol.
  *
- * The only interceptable point in the JSPI exit chain is Module.onExit,
- * which _proc_exit calls before throwing ExitStatus — provided
- * noExitRuntime is false (set by EmX11Host.init()). */
+ * Module.onExit is the interceptable point. The display bridge keeps the
+ * connection id in a JS-library local, which post-js cannot see, so
+ * open_display mirrors the id to Module['emX11ConnId'] and close_display
+ * clears it. That lets this hook close exactly the exiting client, not every
+ * connection in a multi-client page. */
 
 (function() {
   Module['onExit'] = function(code) {
-    if (typeof EmX11Host !== 'undefined' && EmX11Host.connId !== 0) {
-      var h = EmX11Host.get();
-      if (h) {
-        h.closeDisplay(EmX11Host.connId);
-        EmX11Host.connId = 0;
-      }
+    var host = Module['emX11Host'];
+    var connId = Module['emX11ConnId'] || 0;
+    if (host && connId !== 0) {
+      host.closeDisplay(connId);
+      Module['emX11ConnId'] = 0;
     }
   };
 })();

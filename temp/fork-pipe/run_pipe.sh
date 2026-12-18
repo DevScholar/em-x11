@@ -33,8 +33,8 @@ emcc -emit-llvm -c "$KERNEL" -o kernel.bc
 grep -q "define ptr @prog_a.coro" transformed.ll \
   || { echo "FAIL prog_a was not turned into a coroutine"; exit 1; }
 body=$(awk "/^define.*@prog_a[.]coro[(]/,/^}/" transformed.ll)
-for request in forkable_kernel_pipe forkable_kernel_close \
-               forkable_kernel_request_read forkable_kernel_request_write; do
+for request in microkernel_pipe microkernel_close \
+               microkernel_request_read microkernel_request_write; do
   case "$body" in
     *"@$request"*) : ;;
     *) echo "FAIL the kernel call $request is missing"; exit 1 ;;

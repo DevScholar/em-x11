@@ -27,53 +27,53 @@ using namespace llvm;
 namespace {
 
 constexpr const char *kSuspendMarker = "forkable_suspend";
-constexpr const char *kForkMarker = "forkable_fork";
-constexpr const char *kWaitMarker = "forkable_waitpid";
-constexpr const char *kExecMarker = "forkable_execve";
-constexpr const char *kExecPathMarker = "forkable_execve_path";
-constexpr const char *kForkRequest = "forkable_kernel_request_fork";
-constexpr const char *kForkResult = "forkable_kernel_fork_result";
-constexpr const char *kWaitRequest = "forkable_kernel_request_wait";
-constexpr const char *kWaitResult = "forkable_kernel_wait_result";
-constexpr const char *kWaitStatus = "forkable_kernel_wait_status";
-constexpr const char *kWaitidRequest = "forkable_kernel_request_waitid";
-constexpr const char *kWaitInfo = "forkable_kernel_wait_info";
-constexpr const char *kExecRequest = "forkable_kernel_request_exec";
-constexpr const char *kExecPathRequest = "forkable_kernel_request_exec_path";
-constexpr const char *kPipeRequest = "forkable_kernel_pipe";
-constexpr const char *kPipe2Request = "forkable_kernel_pipe2";
-constexpr const char *kSignalRequest = "forkable_kernel_signal";
-constexpr const char *kKillRequest = "forkable_kernel_kill";
-constexpr const char *kRaiseRequest = "forkable_kernel_raise";
-constexpr const char *kSigactionRequest = "forkable_kernel_sigaction";
-constexpr const char *kSigprocmaskRequest = "forkable_kernel_sigprocmask";
-constexpr const char *kSigpendingRequest = "forkable_kernel_sigpending";
-constexpr const char *kSigreturnRequest = "forkable_kernel_sigreturn";
-constexpr const char *kSigsuspendRequest = "forkable_kernel_request_sigsuspend";
-constexpr const char *kSigsuspendResult = "forkable_kernel_sigsuspend_result";
-constexpr const char *kSigwaitRequest = "forkable_kernel_request_sigwait";
-constexpr const char *kSigwaitResult = "forkable_kernel_sigwait_result";
-constexpr const char *kDup2Request = "forkable_kernel_dup2";
-constexpr const char *kCloseRequest = "forkable_kernel_close";
-constexpr const char *kReadRequest = "forkable_kernel_request_read";
-constexpr const char *kReadResult = "forkable_kernel_read_result";
-constexpr const char *kWriteRequest = "forkable_kernel_request_write";
-constexpr const char *kWriteResult = "forkable_kernel_write_result";
-constexpr const char *kPollRequest = "forkable_kernel_request_poll";
-constexpr const char *kPollResult = "forkable_kernel_poll_result";
-constexpr const char *kSelectRequest = "forkable_kernel_request_select";
-constexpr const char *kSelectResult = "forkable_kernel_select_result";
-constexpr const char *kFcntlRequest = "forkable_kernel_fcntl";
-constexpr const char *kOpenRequest = "forkable_kernel_request_open";
-constexpr const char *kOpenResult = "forkable_kernel_open_result";
-constexpr const char *kLseekRequest = "forkable_kernel_lseek";
-constexpr const char *kUnlinkRequest = "forkable_kernel_request_unlink";
-constexpr const char *kUnlinkResult = "forkable_kernel_unlink_result";
-constexpr const char *kExitRequest = "forkable_kernel_request_exit";
-constexpr const char *kAtexitRequest = "forkable_kernel_atexit";
-constexpr const char *kCxaAtexitRequest = "forkable_kernel_cxa_atexit";
-constexpr const char *kFrameRegister = "forkable_register_frame";
-constexpr const char *kFrameAllocator = "forkable_alloc";
+constexpr const char *kForkMarker = "microkernel_fork";
+constexpr const char *kWaitMarker = "microkernel_waitpid";
+constexpr const char *kExecMarker = "microkernel_execve";
+constexpr const char *kExecPathMarker = "microkernel_execve_path";
+constexpr const char *kForkRequest = "microkernel_request_fork";
+constexpr const char *kForkResult = "microkernel_fork_result";
+constexpr const char *kWaitRequest = "microkernel_request_wait";
+constexpr const char *kWaitResult = "microkernel_wait_result";
+constexpr const char *kWaitStatus = "microkernel_wait_status";
+constexpr const char *kWaitidRequest = "microkernel_request_waitid";
+constexpr const char *kWaitInfo = "microkernel_wait_info";
+constexpr const char *kExecRequest = "microkernel_request_exec";
+constexpr const char *kExecPathRequest = "microkernel_request_exec_path";
+constexpr const char *kPipeRequest = "microkernel_pipe";
+constexpr const char *kPipe2Request = "microkernel_pipe2";
+constexpr const char *kSignalRequest = "microkernel_signal";
+constexpr const char *kKillRequest = "microkernel_kill";
+constexpr const char *kRaiseRequest = "microkernel_raise";
+constexpr const char *kSigactionRequest = "microkernel_sigaction";
+constexpr const char *kSigprocmaskRequest = "microkernel_sigprocmask";
+constexpr const char *kSigpendingRequest = "microkernel_sigpending";
+constexpr const char *kSigreturnRequest = "microkernel_sigreturn";
+constexpr const char *kSigsuspendRequest = "microkernel_request_sigsuspend";
+constexpr const char *kSigsuspendResult = "microkernel_sigsuspend_result";
+constexpr const char *kSigwaitRequest = "microkernel_request_sigwait";
+constexpr const char *kSigwaitResult = "microkernel_sigwait_result";
+constexpr const char *kDup2Request = "microkernel_dup2";
+constexpr const char *kCloseRequest = "microkernel_close";
+constexpr const char *kReadRequest = "microkernel_request_read";
+constexpr const char *kReadResult = "microkernel_read_result";
+constexpr const char *kWriteRequest = "microkernel_request_write";
+constexpr const char *kWriteResult = "microkernel_write_result";
+constexpr const char *kPollRequest = "microkernel_request_poll";
+constexpr const char *kPollResult = "microkernel_poll_result";
+constexpr const char *kSelectRequest = "microkernel_request_select";
+constexpr const char *kSelectResult = "microkernel_select_result";
+constexpr const char *kFcntlRequest = "microkernel_fcntl";
+constexpr const char *kOpenRequest = "microkernel_request_open";
+constexpr const char *kOpenResult = "microkernel_open_result";
+constexpr const char *kLseekRequest = "microkernel_lseek";
+constexpr const char *kUnlinkRequest = "microkernel_request_unlink";
+constexpr const char *kUnlinkResult = "microkernel_unlink_result";
+constexpr const char *kExitRequest = "microkernel_request_exit";
+constexpr const char *kAtexitRequest = "microkernel_atexit";
+constexpr const char *kCxaAtexitRequest = "microkernel_cxa_atexit";
+constexpr const char *kFrameRegister = "microkernel_register_frame";
+constexpr const char *kFrameAllocator = "microkernel_alloc";
 constexpr const char *kDriveHelper = "forkable_drive_frame";
 // The whole packed result, low half and high half together. A caller that
 // reports an exit status narrows it once, where the status is taken.
@@ -81,12 +81,12 @@ constexpr const char *kFrameResultWide = "forkable_frame_result_wide";
 // The end marker the exit suspend sets in the promise of the frame that is
 // parking. A caller reads it to tell a child that returned from one that ended.
 constexpr const char *kFrameEnded = "forkable_frame_ended";
-constexpr const char *kPrivateRegionTable = "forkable_private_regions";
-constexpr const char *kPrivateRegionCount = "forkable_private_region_count";
-constexpr const char *kSharedRegionTable = "forkable_shared_regions";
-constexpr const char *kSharedRegionCount = "forkable_shared_region_count";
-constexpr const char *kPrivateSection = "forkable_private";
-constexpr const char *kSharedSection = "forkable_shared";
+constexpr const char *kPrivateRegionTable = "microkernel_state_private_regions";
+constexpr const char *kPrivateRegionCount = "microkernel_private_region_count";
+constexpr const char *kSharedRegionTable = "microkernel_shared_regions";
+constexpr const char *kSharedRegionCount = "microkernel_shared_region_count";
+constexpr const char *kPrivateSection = "microkernel_private";
+constexpr const char *kSharedSection = "microkernel_shared";
 constexpr const char *kStackPointer = "__stack_pointer";
 constexpr const char *kCoroutineSuffix = ".coro";
 constexpr unsigned kPromiseAlignment = 4;
@@ -169,7 +169,7 @@ struct ForkableCoroutinizePass : ForkablePassMixin {
     // A module that links the kernel needs both tables even when it has no fork
     // call, because the kernel references them. The second instance is such a
     // module, it only runs the program the host starts there.
-    Function *kernelRun = module.getFunction("forkable_kernel_run");
+    Function *kernelRun = module.getFunction("microkernel_run");
     bool hasKernel = kernelRun != nullptr && !kernelRun->isDeclaration();
     if (hasForkCall || hasKernel) {
       emitRegionTable(kPrivateRegionTable, kPrivateRegionCount,
@@ -1468,19 +1468,19 @@ private:
   // same module wide walk can hand each one its kernel name.
   static StringRef kernelGroupName(StringRef name) {
     if (name == "getpgrp") {
-      return "forkable_kernel_getpgrp";
+      return "microkernel_getpgrp";
     }
     if (name == "getpgid") {
-      return "forkable_kernel_getpgid";
+      return "microkernel_getpgid";
     }
     if (name == "setpgid") {
-      return "forkable_kernel_setpgid";
+      return "microkernel_setpgid";
     }
     if (name == "getsid") {
-      return "forkable_kernel_getsid";
+      return "microkernel_getsid";
     }
     if (name == "setsid") {
-      return "forkable_kernel_setsid";
+      return "microkernel_setsid";
     }
     return StringRef();
   }
@@ -2446,7 +2446,7 @@ private:
   // Every mutable global outside the kernel belongs to one process. The kernel
   // copies those bytes at a fork and at every image switch, so the linker
   // resolves their addresses into a descriptor table the kernel can walk.
-  // Shared state is either constant, explicitly sectioned as forkable_shared, or
+  // Shared state is either constant, explicitly sectioned as microkernel_shared, or
   // the stack pointer, which must stay one value for every process.
   static bool isPrivateGlobal(const GlobalVariable &global) {
     if (global.isDeclaration() || global.isConstant() ||

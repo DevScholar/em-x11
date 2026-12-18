@@ -427,6 +427,11 @@ export class ConnectionManager {
   close(connId: number): void {
     const conn = this.connections.get(connId);
     if (!conn) return;
+    /* A client can die between the two passes that draw and erase an
+     * XOR rubber band (twm killed mid-drag, lost ButtonRelease, crash).
+     * The overlay is screen state, not window state, so destroyWindow
+     * below would leave it behind. Drop it before teardown. */
+    this.host.renderer.clearXorOverlay();
     /* Drop input-routing slots that point at this conn's Module BEFORE
      * we tear down its windows. The active pointer grab (a WM menu
      * commonly holds one), implicit drag grab, and focus pointers can

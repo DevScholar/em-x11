@@ -23,17 +23,17 @@ emcc -emit-llvm -c "$HERE/../../tools/fork-pass/kernel.c" -o "$BUILD/kernel.bc"
   "$BUILD/merged.bc" -o "$BUILD/transformed.bc"
 "$LLVM_BIN/llvm-dis" "$BUILD/transformed.bc" -o "$BUILD/transformed.ll"
 
-if grep -q 'call.*@forkable_fork(' "$BUILD/transformed.ll"; then
+if grep -q 'call.*@microkernel_fork(' "$BUILD/transformed.ll"; then
   echo "FAIL a fork call survived the transform"
   exit 1
 fi
 grep -q 'define ptr @forkable_frame_promise' "$BUILD/transformed.ll"
 grep -q 'define void @forkable_frame_resume' "$BUILD/transformed.ll"
-grep -q 'call void @forkable_kernel_request_fork' "$BUILD/transformed.ll"
-grep -q 'call i32 @forkable_kernel_fork_result' "$BUILD/transformed.ll"
-grep -q 'call void @forkable_register_frame' "$BUILD/transformed.ll"
-grep -q '@process_counter = internal global i32 5, section "forkable_private"' "$BUILD/transformed.ll"
-grep -q '@forkable_private_regions = constant ptr @forkable.private.regions' "$BUILD/transformed.ll"
+grep -q 'call void @microkernel_request_fork' "$BUILD/transformed.ll"
+grep -q 'call i32 @microkernel_fork_result' "$BUILD/transformed.ll"
+grep -q 'call void @microkernel_register_frame' "$BUILD/transformed.ll"
+grep -q '@process_counter = internal global i32 5, section "microkernel_private"' "$BUILD/transformed.ll"
+grep -q '@microkernel_state_private_regions = constant ptr @forkable.private.regions' "$BUILD/transformed.ll"
 grep -q 'ptr @process_counter, i32 4' "$BUILD/transformed.ll"
 
 "$WASM_LD" --no-entry --export-all "$BUILD/transformed.bc" -o "$BUILD/fork.wasm"

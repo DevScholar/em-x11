@@ -70,20 +70,21 @@ export class WindowManager {
     };
   }
 
-  /** Cross-connection XQueryTree: enumerate mapped child XIDs of `parent`
-   *  in bottom-to-top stacking order (xorg semantics — the order Xlib
+  /** Cross-connection XQueryTree: enumerate child XIDs of `parent` in
+   *  bottom-to-top stacking order (xorg semantics — the order Xlib
    *  documents for children_return). twm's RestartPreviousState walks
    *  this on root after F_RESTART respawn so the new wasm reaps the
    *  existing client windows; without it twm sees an empty root and
    *  loses all decorations.
    *
-   *  Includes mapped windows only; an unmapped child wouldn't be
-   *  MappedNotOverride() anyway. Override-redirect filtering is left to
-   *  the caller (twm checks via XGetWindowAttributes). */
+   *  Includes unmapped children, matching the parent member: XQueryTree
+   *  is a tree query, not a visibility query, so a caller that walks one
+   *  end of the relation must see the other end. Override-redirect
+   *  filtering is left to the caller (twm checks via XGetWindowAttributes). */
   childrenOf(parent: number): number[] {
     const out: { id: number; stack: number }[] = [];
     for (const w of this.host.renderer.windows.values()) {
-      if (w.parent === parent && w.mapped) out.push({ id: w.id, stack: w.stackOrder });
+      if (w.parent === parent) out.push({ id: w.id, stack: w.stackOrder });
     }
     out.sort((a, b) => a.stack - b.stack);
     return out.map((e) => e.id);
@@ -212,6 +213,12 @@ export class WindowManager {
   }
 
   onDestroy(id: number): void {
+    /* The root going away means the screen is being torn down. Drop any
+     * rubber band still in the overlay so it cannot survive into the
+     * next display. */
+    if (id === this.getRootWindow()) {
+      this.host.renderer.clearXorOverlay();
+    }
     /* xorg's DestroyWindow path frees passive grabs the destroyed window
      * was holding (FreeAllAttachedGrabs). Without this, a stale entry
      * lingers in GrabManager and a future window with the same XID would

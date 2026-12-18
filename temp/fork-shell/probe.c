@@ -13,9 +13,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_run_status(void);
-extern int forkable_kernel_parse_arguments(int size);
+extern int microkernel_run(void *root);
+extern int microkernel_run_status(void);
+extern int microkernel_parse_arguments(int size);
 extern void *prog_probe_coro(int initial) __asm__("prog_probe.coro");
 
 int prog_probe(int initial) {
@@ -46,11 +46,11 @@ int prog_probe(int initial) {
 }
 
 int em_x11_program_main(int argument_bytes) {
-  if (forkable_kernel_parse_arguments(argument_bytes) != 0) {
+  if (microkernel_parse_arguments(argument_bytes) != 0) {
     return -1;
   }
   void *root = prog_probe_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
-int em_x11_program_status(void) { return forkable_kernel_run_status(); }
+int em_x11_program_status(void) { return microkernel_run_status(); }

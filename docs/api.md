@@ -132,8 +132,10 @@ await xeyes.ready;
 |--------|------|-------|
 | `canvas`   | `HTMLCanvasElement \| OffscreenCanvas` | Existing canvas to paint into. Auto-created in `document.body` if omitted. |
 | `parent`   | `HTMLElement` | DOM parent for an auto-created canvas. |
+| `container` | `HTMLElement` | Screen container. With `autoResize` on, its client size drives the canvas and the X screen through a `ResizeObserver`. Two instances with different containers resize independently. |
 | `width`    | `number` | Logical width of the X screen. Default 1024. |
 | `height`   | `number` | Logical height of the X screen. Default 768. |
+| `autoResize` | `boolean` | Follow the screen container. The canvas and the X screen take the container's client size, observed with a `ResizeObserver`. With no container the canvas parent is observed, and a host with no DOM parent follows the browser viewport. Default `false`, so fixed-size demos and headless probes keep their size. |
 | `dlopen`   | `DlopenAdapter` | Pluggable side-module loader for `emX11.dlopen()`. Required for the Pyodide path. |
 | `stdout`   | `(line: string) => void` | Default sink for spawned processes' `print`. Falls back to `console.log`. |
 | `stderr`   | `(line: string) => void` | Default sink for `printErr`. Falls back to `console.warn`. |
@@ -270,6 +272,7 @@ display.canvas: HTMLCanvasElement | OffscreenCanvas
 display.width: number
 display.height: number
 display.rootWindowId: number
+display.resize(width: number, height: number): void
 display.waitForSubstructureRedirect(winId, timeoutMs?): Promise<number>
 display.waitForEvents(timeoutMs?, connId?): Promise<boolean>
 display.waitForDialog(windowId, timeoutMs?, connId?): Promise<boolean>
@@ -278,6 +281,17 @@ display.waitForDialog(windowId, timeoutMs?, connId?): Promise<boolean>
 `waitForSubstructureRedirect` is used by multi-client harnesses
 (twm-session) to wait for the WM to arm `SubstructureRedirectMask`
 before spawning managed clients.
+
+`resize` moves this instance's canvas, root window, every client's
+`Screen` record and the window manager together. Other `EmX11`
+instances on the page keep their own size. Clients that selected
+`StructureNotifyMask` on root get a `ConfigureNotify`; clients that
+called `XRRSelectInput(root, RRScreenChangeNotifyMask)` get an
+`RRScreenChangeNotify`, which is how twm learns the new bounds. A client
+suspended in `poll()` wakes and re-probes with the new size, and a
+client the host cannot enter mid-suspension applies the instance's size
+through the wait core when it resumes. `autoResize` calls this same
+path from the container observer.
 
 `waitForEvents` resolves once the client has a queued X event, and is
 the async half of the event loop. It exists for builds without JSPI,

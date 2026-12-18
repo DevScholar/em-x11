@@ -3,7 +3,7 @@
 # run_heap.sh -- heap blocks of three sizes crossed by fork.
 #
 # The kernel copies the libc static span and the arena from __heap_base to the
-# break when it forks, up to FORKABLE_ARENA_MAX. The program fills a block
+# break when it forks, up to MICROKERNEL_ARENA_MAX. The program fills a block
 # before the fork and overwrites it in the parent afterwards, and the child
 # scans it, so the first changed byte is where the copy stopped. The small and
 # wide stages must survive whole. The third stage pushes the break past the
@@ -36,7 +36,7 @@ grep -q "define ptr @heap_probe.coro" transformed.ll \
   || { echo "FAIL the heap probe was not turned into a coroutine"; exit 1; }
 body=$(awk "/^define.*@heap_probe[.]coro[(]/,/^}/" transformed.ll)
 case "$body" in
-  *"@forkable_kernel_request_wait"*) : ;;
+  *"@microkernel_request_wait"*) : ;;
   *) echo "FAIL the heap probe lost its wait request"; exit 1 ;;
 esac
 echo "PASS the heap probe kept a frame and a wait request"

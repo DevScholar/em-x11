@@ -40,7 +40,7 @@ build_module() {
 build_module parent
 build_module child
 
-if ! grep -q "forkable_kernel_read_complete" child-transformed.ll; then
+if ! grep -q "microkernel_read_complete" child-transformed.ll; then
   echo "FAIL the relay read path is missing from the second instance"
   exit 1
 fi
@@ -48,10 +48,10 @@ echo "PASS the second instance keeps the relay read path"
 
 printf '{"type":"module"}\n' > package.json
 emcc parent-transformed.bc -o parent.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_read_start,_em_x11_read_status,_em_x11_read_resume,_em_x11_read_finish,_forkable_kernel_exec_path,_forkable_kernel_exec_argc,_forkable_kernel_exec_argv,_forkable_kernel_exec_envc,_forkable_kernel_exec_env,_forkable_kernel_exec_fd_count,_forkable_kernel_exec_fd,_forkable_kernel_exec_fd_mode,_forkable_kernel_exec_fd_token,_forkable_kernel_host_buffer,_forkable_kernel_host_write,_forkable_kernel_host_read \
+  -sEXPORTED_FUNCTIONS=_em_x11_read_start,_em_x11_read_status,_em_x11_read_resume,_em_x11_read_finish,_microkernel_exec_path,_microkernel_exec_argc,_microkernel_exec_argv,_microkernel_exec_envc,_microkernel_exec_env,_microkernel_exec_fd_count,_microkernel_exec_fd,_microkernel_exec_fd_mode,_microkernel_exec_fd_token,_microkernel_host_buffer,_microkernel_host_write,_microkernel_host_read \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString
 emcc child-transformed.bc -o child.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_em_x11_child_status,_forkable_kernel_argument_block,_forkable_kernel_attach_relay,_forkable_kernel_attach_relay_read,_forkable_kernel_read_size,_forkable_kernel_read_address,_forkable_kernel_read_complete,_forkable_kernel_wake_reader,_forkable_kernel_resume \
+  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_em_x11_child_status,_microkernel_argument_block,_microkernel_attach_relay,_microkernel_attach_relay_read,_microkernel_read_size,_microkernel_read_address,_microkernel_read_complete,_microkernel_wake_reader,_microkernel_resume \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8
 
 cp "$REPO_ROOT/temp/fork-relay-read-wake/run.mjs" run.mjs

@@ -74,28 +74,28 @@ echo "em-x11 detected at $EM_X11_DIR — OK (archives auto-built by make)"
 # alongside each Pyodide release on GitHub. We download and cache it directly
 # — no pip/pyodide-build required.
 # ---------------------------------------------------------------------------
-XBUILDENV_VERSION="${XBUILDENV_VERSION:-314.0.0a1}"
+XBUILDENV_VERSION="${XBUILDENV_VERSION:-314.0.8}"
 XBUILDENV_URL="https://github.com/pyodide/pyodide/releases/download/${XBUILDENV_VERSION}/xbuildenv-${XBUILDENV_VERSION}.tar.bz2"
 XBUILDENV_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pyodide-tk-xbuildenv"
 XBUILDENV_DIR="$XBUILDENV_CACHE/$XBUILDENV_VERSION"
-# The tarball unpacks with a double xbuildenv/xbuildenv/ prefix, and the
-# CPython headers land at xbuildenv/xbuildenv/pyodide-root/cpython/installs/.
-PYINC="$XBUILDENV_DIR/xbuildenv/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14"
+# Locate the CPython headers instead of assuming one prefix depth. Release
+# tarballs have shipped both xbuildenv/pyodide-root/ and a bare
+# pyodide-root/ after stripping, and the build only needs the include dir.
+find_python_include() {
+    find "$1" -type d -path '*/cpython/installs/python-3.14.2/include/python3.14' \
+        -print -quit 2>/dev/null
+}
 
-# Also check the legacy pyodide-build cache path for backward compatibility.
-LEGACY_XBUILDENV="$HOME/.cache/.pyodide-xbuildenv-0.34.3/xbuildenv/xbuildenv/pyodide-root/cpython/installs/python-3.14.2/include/python3.14"
+PYINC="$(find_python_include "$XBUILDENV_DIR")"
 
-if [ -f "$PYINC/Python.h" ]; then
+if [ -n "$PYINC" ] && [ -f "$PYINC/Python.h" ]; then
     echo "xbuildenv detected at $XBUILDENV_DIR — OK"
-elif [ -f "$LEGACY_XBUILDENV/Python.h" ]; then
-    echo "xbuildenv detected at legacy path $HOME/.cache/.pyodide-xbuildenv-0.34.3 — OK"
-    XBUILDENV_DIR="$HOME/.cache/.pyodide-xbuildenv-0.34.3"
-    PYINC="$LEGACY_XBUILDENV"
 else
     echo "xbuildenv not found — downloading ${XBUILDENV_VERSION} from GitHub..."
     mkdir -p "$XBUILDENV_DIR"
-    curl -L --progress-bar "$XBUILDENV_URL" | tar -xjf - -C "$XBUILDENV_DIR" --strip-components=1
-    if [ ! -f "$PYINC/Python.h" ]; then
+    curl -L --progress-bar "$XBUILDENV_URL" | tar -xjf - -C "$XBUILDENV_DIR"
+    PYINC="$(find_python_include "$XBUILDENV_DIR")"
+    if [ -z "$PYINC" ] || [ ! -f "$PYINC/Python.h" ]; then
         echo "ERROR: xbuildenv download failed — Python.h not found after extraction"
         echo "       Tried: $XBUILDENV_URL"
         exit 1

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>IDLE Acceptance - PyodideTk</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/examples/_shared/style.css" />
+    <style>
+      /* The driver clicks Tk widgets by canvas pixel, so keep the canvas
+       * large and free of page scrolling. */
+      #canvas { width: 1200px; height: 900px; }
+      #log { max-height: 200px; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>IDLE Acceptance</h1>
+    <div id="status"><strong>running…</strong></div>
+    <canvas id="canvas" width="1200" height="900"></canvas>
+    <div id="log">booting…</div>
+
+    <script type="module" src="./idle-acceptance.ts"></script>
+  </body>
+</html>

@@ -15,6 +15,7 @@ import type { Point } from '../../types/emscripten.js';
 import { getDebugFlags } from '../../runtime/debug-flags.js';
 import { paintBackgroundIntoBacking } from './paint.js';
 import { pixelToCssColor } from '../../runtime/canvas.js';
+import { absOrigin } from './window-tree.js';
 import {
   subtract as regionSubtract,
   isEmpty as regionIsEmpty,
@@ -169,6 +170,218 @@ export function drawLine(
       bctx.stroke();
     });
   }
+}
+
+/** True when (x, y) falls inside one of the region rectangles. */
+function regionContains(
+  region: readonly { ax: number; ay: number; w: number; h: number }[],
+  x: number,
+  y: number,
+): boolean {
+  for (const rc of region) {
+    if (x >= rc.ax && x < rc.ax + rc.w && y >= rc.ay && y < rc.ay + rc.h) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Drop every accumulated XOR pixel and request a fresh compose. Called
+ *  from window/connection teardown and whenever the canvas size changes,
+ *  so a rubber band cannot outlive the client that drew it. */
+export function clearXorOverlay(r: RendererState): void {
+  if (r.xorPixels.size === 0) return;
+  r.xorPixels.clear();
+  r.markDirty();
+}
+
+/** Clear the overlay if the canvas changed size since the keys were
+ *  recorded. Keys are `x,y`, so this is belt and braces for the frame
+ *  contents, not a correctness requirement for decoding. */
+function syncXorSurface(r: RendererState): void {
+  const width = r.canvas.cssWidth;
+  const height = r.canvas.cssHeight;
+  if (r.xorCanvasWidth === width && r.xorCanvasHeight === height) return;
+  r.xorCanvasWidth = width;
+  r.xorCanvasHeight = height;
+  clearXorOverlay(r);
+}
+
+/** Accumulate one screen pixel into the XOR overlay. The pixel drops out
+ *  of the map when a second draw with the same colour cancels it, which
+ *  is how twm erases its rubber band. */
+function xorPixel(r: RendererState, x: number, y: number, color: number): void {
+  const width = r.canvas.cssWidth;
+  const height = r.canvas.cssHeight;
+  if (x < 0 || y < 0 || x >= width || y >= height) return;
+  const key = `${x},${y}`;
+  const next = (r.xorPixels.get(key)?.color ?? 0) ^ (color & 0xffffff);
+  if (next === 0) {
+    r.xorPixels.delete(key);
+  } else {
+    r.xorPixels.set(key, { x, y, color: next });
+  }
+}
+
+interface XorSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/** Rasterize one or more segments and toggle every resulting pixel once.
+ *  A shared touched map means shared endpoints and overlapping thick
+ *  strokes are still XORed exactly once per request, which is what keeps
+ *  rectangle corners visible. */
+function xorSegments(
+  r: RendererState,
+  id: number,
+  segments: readonly XorSegment[],
+  color: number,
+  lineWidth: number,
+  includeInferiors: boolean,
+): void {
+  syncXorSurface(r);
+  const win = r.windows.get(id);
+  if (!win || !win.mapped) return;
+  const { ax, ay } = absOrigin(r, win);
+  const clip = includeInferiors
+    ? [{ ax, ay, w: win.width, h: win.height }]
+    : win.clipList;
+  if (regionIsEmpty(clip)) return;
+
+  const lw = lineWidth || 1;
+  const half = (lw - 1) >> 1;
+  const touched = new Map<string, { x: number; y: number }>();
+  for (const segment of segments) {
+    let cx = segment.x1;
+    let cy = segment.y1;
+    const dx = Math.abs(segment.x2 - segment.x1);
+    const sx = segment.x1 < segment.x2 ? 1 : -1;
+    const dy = -Math.abs(segment.y2 - segment.y1);
+    const sy = segment.y1 < segment.y2 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      for (let oy = 0; oy < lw; oy++) {
+        for (let ox = 0; ox < lw; ox++) {
+          const px = ax + cx - half + ox;
+          const py = ay + cy - half + oy;
+          if (!regionContains(clip, px, py)) continue;
+          touched.set(`${px},${py}`, { x: px, y: py });
+        }
+      }
+      if (cx === segment.x2 && cy === segment.y2) break;
+      const err2 = 2 * err;
+      if (err2 >= dy) {
+        err += dy;
+        cx += sx;
+      }
+      if (err2 <= dx) {
+        err += dx;
+        cy += sy;
+      }
+    }
+  }
+  for (const pixel of touched.values()) {
+    xorPixel(r, pixel.x, pixel.y, color);
+  }
+  r.markDirty();
+}
+
+/** GXxor line. Classic X11 rubber-banding draws a line with a GC whose
+ *  function is GXxor and then draws the same line again to erase it. A
+ *  Canvas 2D context has no bitwise XOR blend mode, so the pixels are
+ *  accumulated here and applied to the finished frame by
+ *  `applyXorOverlay` at compose time. Coordinates arrive in the target
+ *  drawable's local space; the overlay itself is in absolute canvas
+ *  space so the line stays put while windows under it change.
+ *
+ *  With IncludeInferiors the whole content area participates, matching
+ *  twm's DrawGC (it deliberately draws through child windows). With
+ *  ClipByChildren only the window's visible clip list participates. */
+export function xorLine(
+  r: RendererState,
+  id: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: number,
+  lineWidth: number,
+  includeInferiors: boolean,
+): void {
+  xorSegments(
+    r,
+    id,
+    [{ x1, y1, x2, y2 }],
+    color,
+    lineWidth,
+    includeInferiors,
+  );
+}
+
+/** GXxor rectangle outline. All four edges go through one touched map so
+ *  a corner shared by two edges is toggled once, not cancelled by a
+ *  second XOR. */
+export function xorRect(
+  r: RendererState,
+  id: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: number,
+  lineWidth: number,
+  includeInferiors: boolean,
+): void {
+  xorSegments(
+    r,
+    id,
+    [
+      { x1, y1, x2, y2: y1 },
+      { x1: x2, y1, x2, y2 },
+      { x1: x2, y1: y2, x2: x1, y2 },
+      { x1, y1: y2, x2: x1, y2: y1 },
+    ],
+    color,
+    lineWidth,
+    includeInferiors,
+  );
+}
+
+/** Apply the accumulated GXxor pixels to the composed root canvas.
+ *  Called once per compose after all windows have been blitted. Reading
+ *  and writing only the map's bounding box keeps the cost proportional
+ *  to the rubber band, not the screen. */
+export function applyXorOverlay(r: RendererState): void {
+  syncXorSurface(r);
+  if (r.xorPixels.size === 0) return;
+  const width = r.canvas.cssWidth;
+  const height = r.canvas.cssHeight;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (const pixel of r.xorPixels.values()) {
+    if (pixel.x < minX) minX = pixel.x;
+    if (pixel.x > maxX) maxX = pixel.x;
+    if (pixel.y < minY) minY = pixel.y;
+    if (pixel.y > maxY) maxY = pixel.y;
+  }
+  if (maxX < minX || maxY < minY) return;
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  const ctx = r.canvas.ctx;
+  const image = ctx.getImageData(minX, minY, w, h);
+  const data = image.data;
+  for (const { x, y, color } of r.xorPixels.values()) {
+    const offset = ((y - minY) * w + (x - minX)) * 4;
+    data[offset] = (data[offset] ?? 0) ^ ((color >> 16) & 0xff);
+    data[offset + 1] = (data[offset + 1] ?? 0) ^ ((color >> 8) & 0xff);
+    data[offset + 2] = (data[offset + 2] ?? 0) ^ (color & 0xff);
+  }
+  ctx.putImageData(image, minX, minY);
 }
 
 export function drawArc(

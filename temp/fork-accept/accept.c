@@ -45,9 +45,9 @@
 #include <time.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_root_atexit_count(void);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
+extern int microkernel_root_atexit_count(void);
 extern void forkable_suspend(void);
 extern void *accept_main_coro(int initial) __asm__("accept_main.coro");
 extern void *accept_root_main_coro(int initial) __asm__("accept_root_main.coro");
@@ -84,13 +84,13 @@ extern void *accept_double_main_coro(int initial)
     __asm__("accept_double_main.coro");
 extern void *accept_indirect_main_coro(int initial)
     __asm__("accept_indirect_main.coro");
-extern long long forkable_kernel_root_result_word(void);
+extern long long microkernel_root_result_word(void);
 
 // The two counters the kernel keeps for the deadline loop, so the sleep case can
 // report how many passes it made and what it asked the host to sleep.
-extern int forkable_debug_wait_passes;
-extern int forkable_debug_sleep_calls;
-extern long long forkable_debug_sleep_milliseconds;
+extern int microkernel_debug_wait_passes;
+extern int microkernel_debug_sleep_calls;
+extern long long microkernel_debug_sleep_milliseconds;
 
 #define CHILD_EXIT_CODE 42
 #define ROOT_EXIT_CODE 7
@@ -1015,9 +1015,9 @@ int accept_sleep_main(int initial) {
   accept_sleep_elapsed =
       (int)((finished.tv_sec - started.tv_sec) * 1000 +
             (finished.tv_nsec - started.tv_nsec) / 1000000);
-  accept_sleep_passes = forkable_debug_wait_passes;
-  accept_sleep_calls = forkable_debug_sleep_calls;
-  accept_sleep_total = (int)forkable_debug_sleep_milliseconds;
+  accept_sleep_passes = microkernel_debug_wait_passes;
+  accept_sleep_calls = microkernel_debug_sleep_calls;
+  accept_sleep_total = (int)microkernel_debug_sleep_milliseconds;
   return 0;
 }
 
@@ -1074,7 +1074,7 @@ int accept_atexit_main(int initial) {
   int status = 0;
   accept_atexit_first_reaped_pid = waitpid(pid, &status, 0);
   accept_atexit_first_child_code = (status >> 8) & 0xff;
-  accept_atexit_count_after_first = forkable_kernel_root_atexit_count();
+  accept_atexit_count_after_first = microkernel_root_atexit_count();
 
   int again_pid = fork();
   if (again_pid == 0) {
@@ -1087,7 +1087,7 @@ int accept_atexit_main(int initial) {
   int again_status = 0;
   accept_atexit_again_reaped_pid = waitpid(again_pid, &again_status, 0);
   accept_atexit_again_child_code = (again_status >> 8) & 0xff;
-  accept_atexit_count_after_again = forkable_kernel_root_atexit_count();
+  accept_atexit_count_after_again = microkernel_root_atexit_count();
 
   int drop_pid = fork();
   if (drop_pid == 0) {
@@ -1100,7 +1100,7 @@ int accept_atexit_main(int initial) {
   int drop_status = 0;
   accept_atexit_drop_reaped_pid = waitpid(drop_pid, &drop_status, 0);
   accept_atexit_drop_child_code = (drop_status >> 8) & 0xff;
-  accept_atexit_count_after_drop = forkable_kernel_root_atexit_count();
+  accept_atexit_count_after_drop = microkernel_root_atexit_count();
   return 0;
 }
 
@@ -1231,7 +1231,7 @@ static int accept_dead_end_middle(void) {
 // asked for and not a constant of the first hand off. The line before the call
 // is the marker that the case really reached the call.
 int em_x11_fork_accept_noreturn_direct(void) {
-  forkable_kernel_init();
+  microkernel_init();
   printf("accept noreturn direct begin\n");
   accept_dead_end_middle();
   printf("accept noreturn direct continued\n");
@@ -1240,69 +1240,69 @@ int em_x11_fork_accept_noreturn_direct(void) {
 
 int em_x11_fork_accept_start(void) {
   accept_payload_size = (int)(sizeof(payload) - 1);
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_root_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_root_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_nested_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_nested_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_flush_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_flush_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_sigchld_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_sigchld_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_sigchld_pending_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_sigchld_pending_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_sigwait_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_sigwait_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_sigtimedwait_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_sigtimedwait_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_waitid_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_waitid_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_siginfo_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_siginfo_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_group_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_group_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_group_pgrp(void) { return accept_group_pgrp; }
@@ -1347,21 +1347,21 @@ int em_x11_fork_accept_group_reaperrno(void) {
 }
 
 int em_x11_fork_accept_atexit_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_atexit_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_void_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_void_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_typed_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_typed_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_payload_size(void) { return accept_payload_size; }
@@ -1627,9 +1627,9 @@ int em_x11_fork_accept_atexit_count_after_drop(void) {
   return accept_atexit_count_after_drop;
 }
 int em_x11_fork_accept_kill_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_kill_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 int em_x11_fork_accept_kill_stop_pid(void) { return accept_kill_stop_pid; }
 int em_x11_fork_accept_kill_stop_stopped(void) {
@@ -1680,9 +1680,9 @@ int em_x11_fork_accept_kill_stop_blocked(void) {
   return accept_kill_stop_blocked;
 }
 int em_x11_fork_accept_sleep_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_sleep_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 int em_x11_fork_accept_sleep_result(void) { return accept_sleep_result; }
 int em_x11_fork_accept_sleep_errno(void) { return accept_sleep_errno; }
@@ -1692,15 +1692,15 @@ int em_x11_fork_accept_sleep_calls(void) { return accept_sleep_calls; }
 int em_x11_fork_accept_sleep_total(void) { return accept_sleep_total; }
 
 int em_x11_fork_accept_wide_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_wide_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_double_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_double_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 // A worker reached through a function pointer. The candidate table gives the
@@ -1776,9 +1776,9 @@ int accept_indirect_other(int initial) {
 int (*accept_indirect_other_pointer)(int) = accept_indirect_other;
 
 int em_x11_fork_accept_indirect_exit(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = accept_indirect_main_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
 int em_x11_fork_accept_indirect_worker_result(void) {
@@ -1801,7 +1801,7 @@ const char *em_x11_fork_accept_indirect_text(void) {
 }
 
 long long em_x11_fork_accept_root_word(void) {
-  return forkable_kernel_root_result_word();
+  return microkernel_root_result_word();
 }
 
 const char *em_x11_fork_accept_text(void) { return read_buffer; }

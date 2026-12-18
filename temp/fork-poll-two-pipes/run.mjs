@@ -28,28 +28,28 @@ if (parent._em_x11_two_p_status() !== 2) {
   fail('parent did not stop at an exec');
 }
 
-const path = parent.UTF8ToString(parent._forkable_kernel_exec_path());
+const path = parent.UTF8ToString(parent._microkernel_exec_path());
 const argumentVector = [];
 const environment = [];
-for (let index = 0; index < parent._forkable_kernel_exec_argc(); index++) {
+for (let index = 0; index < parent._microkernel_exec_argc(); index++) {
   argumentVector.push(
-    parent.UTF8ToString(parent._forkable_kernel_exec_argv(index)),
+    parent.UTF8ToString(parent._microkernel_exec_argv(index)),
   );
 }
-for (let index = 0; index < parent._forkable_kernel_exec_envc(); index++) {
-  environment.push(parent.UTF8ToString(parent._forkable_kernel_exec_env(index)));
+for (let index = 0; index < parent._microkernel_exec_envc(); index++) {
+  environment.push(parent.UTF8ToString(parent._microkernel_exec_env(index)));
 }
 
 const { default: createChild } = await import('./child.mjs');
 const child = await createChild();
 
 const tokens = [];
-for (let index = 0; index < parent._forkable_kernel_exec_fd_count(); index++) {
-  const fd = parent._forkable_kernel_exec_fd(index);
-  const mode = parent._forkable_kernel_exec_fd_mode(index);
-  const token = parent._forkable_kernel_exec_fd_token(index);
+for (let index = 0; index < parent._microkernel_exec_fd_count(); index++) {
+  const fd = parent._microkernel_exec_fd(index);
+  const mode = parent._microkernel_exec_fd_mode(index);
+  const token = parent._microkernel_exec_fd_token(index);
   if (mode === 1) {
-    child._forkable_kernel_attach_relay_read(fd, token);
+    child._microkernel_attach_relay_read(fd, token);
     tokens.push({ fd, token });
   }
 }
@@ -59,7 +59,7 @@ if (tokens.length !== 2 || tokens[0].token === tokens[1].token) {
 
 const block = [path, ...argumentVector, '', ...environment, '', ''].join('\0');
 const bytes = new TextEncoder().encode(block);
-child.HEAPU8.set(bytes, child._forkable_kernel_argument_block());
+child.HEAPU8.set(bytes, child._microkernel_argument_block());
 
 let answered = 0;
 let polls = 0;
@@ -89,28 +89,28 @@ while (status !== 1) {
   }
   // The host hands the byte over before it answers, because the wake only makes
   // the request appear again.
-  const wanted = child._forkable_kernel_read_size();
-  const fd = child._forkable_kernel_read_fd();
+  const wanted = child._microkernel_read_size();
+  const fd = child._microkernel_read_fd();
   const entry = tokens.find((item) => item.fd === fd);
   if (!entry) {
     fail(`the request came from fd ${fd}, which is not a relayed read`);
   }
   const word = new TextEncoder().encode('p');
-  parent.HEAPU8.set(word, parent._forkable_kernel_host_buffer());
-  const accepted = parent._forkable_kernel_host_write(entry.token, word.length);
+  parent.HEAPU8.set(word, parent._microkernel_host_buffer());
+  const accepted = parent._microkernel_host_write(entry.token, word.length);
   if (accepted !== word.length) {
     fail(`the parent pipe took ${accepted} bytes`);
   }
-  const got = parent._forkable_kernel_host_read(entry.token, wanted);
+  const got = parent._microkernel_host_read(entry.token, wanted);
   if (got !== 1) {
     fail(`the parent pipe gave ${got} bytes`);
   }
-  const source = parent._forkable_kernel_host_buffer();
-  const target = child._forkable_kernel_read_address();
+  const source = parent._microkernel_host_buffer();
+  const target = child._microkernel_read_address();
   child.HEAPU8.set(parent.HEAPU8.slice(source, source + got), target);
-  child._forkable_kernel_read_complete(got);
+  child._microkernel_read_complete(got);
   served++;
-  childCode = child._forkable_kernel_resume();
+  childCode = child._microkernel_resume();
   status = child._em_x11_child_status();
 }
 

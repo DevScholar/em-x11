@@ -146,8 +146,10 @@ export function createEmX11(options: CreateEmX11Options = {}): Promise<EmX11> {
 function canvasOptions(opts: CreateEmX11Options): HostOptions {
   const out: HostOptions = {};
   if (opts.parent !== undefined) out.parent = opts.parent;
+  if (opts.container !== undefined) out.container = opts.container;
   if (opts.width !== undefined) out.width = opts.width;
   if (opts.height !== undefined) out.height = opts.height;
+  if (opts.autoResize !== undefined) out.autoResize = opts.autoResize;
   const canvas = opts.canvas ?? opts.resolveCanvas?.();
   if (canvas instanceof OffscreenCanvas) {
     out.surface = canvas;

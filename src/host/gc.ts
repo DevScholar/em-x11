@@ -22,6 +22,13 @@ import { arcPath } from './render/index.js';
 
 const MAX_PIXMAP_EDGE = 4096;
 
+/** X11 GC function value for src XOR dst. Only the line family
+ *  implements it; every other primitive still short-circuits on the C
+ *  side. */
+const GC_FUNCTION_XOR = 0x6;
+/** X11 IncludeInferiors subwindow mode. */
+const SUBWINDOW_MODE_INCLUDE_INFERIORS = 1;
+
 interface Pixmap {
   canvas: OffscreenCanvas;
   ctx: OffscreenCanvasRenderingContext2D;
@@ -131,13 +138,56 @@ export class GcManager {
     y2: number,
     color: number,
     lineWidth: number,
+    gcFunction: number,
+    subwindowMode: number,
   ): void {
     const pm = this.pixmaps.get(id);
     if (pm) {
-      this.paintPixmapLine(pm, x1, y1, x2, y2, color, lineWidth);
+      if (gcFunction !== GC_FUNCTION_XOR) {
+        this.paintPixmapLine(pm, x1, y1, x2, y2, color, lineWidth);
+      }
+      return;
+    }
+    if (gcFunction === GC_FUNCTION_XOR) {
+      this.host.renderer.xorLine(
+        id,
+        x1,
+        y1,
+        x2,
+        y2,
+        color,
+        lineWidth,
+        subwindowMode === SUBWINDOW_MODE_INCLUDE_INFERIORS,
+      );
       return;
     }
     this.host.renderer.drawLine(id, x1, y1, x2, y2, color, lineWidth);
+  }
+
+  onDrawXorRect(
+    id: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: number,
+    lineWidth: number,
+    subwindowMode: number,
+  ): void {
+    /* XOR into a pixmap was already a no-op before the host overlay
+     * existed, so keep that behaviour instead of painting a solid
+     * rectangle. */
+    if (this.pixmaps.has(id)) return;
+    this.host.renderer.xorRect(
+      id,
+      x1,
+      y1,
+      x2,
+      y2,
+      color,
+      lineWidth,
+      subwindowMode === SUBWINDOW_MODE_INCLUDE_INFERIORS,
+    );
   }
 
   onDrawArc(

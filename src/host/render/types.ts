@@ -138,11 +138,33 @@ export type PixmapLookup = (id: number) => OffscreenCanvas | null;
  * helpers accept any RendererState rather than a concrete Renderer so
  * we avoid an import cycle.
  */
+/** One accumulated GXxor screen pixel. The key is `x,y` rather than a
+ *  width-dependent offset, so a canvas resize cannot make an old key
+ *  decode to the wrong column. */
+export interface XorPixel {
+  readonly x: number;
+  readonly y: number;
+  readonly color: number;
+}
+
 export interface RendererState {
   readonly canvas: RootCanvas;
   readonly windows: Map<number, ManagedWindow>;
   readonly pixmapLookup: PixmapLookup;
   stackCounter: number;
+  /** Screen-space XOR accumulator for GXxor drawing. Key is `x,y` in
+   *  absolute canvas coords, value is the XOR colour accumulated for
+   *  that pixel. twm's rubber band draws the same outline twice to erase
+   *  it, so repeated draws with the same colour cancel and the pixel
+   *  drops out of the map. The compositor applies the map to the
+   *  finished frame, which gives the same invert-whatever-is-underneath
+   *  behaviour as an X11 XOR GC without touching the per-window
+   *  backings. */
+  readonly xorPixels: Map<string, XorPixel>;
+  /** Canvas size the current xorPixels keys were recorded against.
+   *  A mismatch clears the overlay before the next draw or compose. */
+  xorCanvasWidth: number;
+  xorCanvasHeight: number;
   /** Schedule a compose at next rAF. Called by every helper that
    *  mutates a backing surface or window-tree state that affects
    *  visible pixels. Coalesced internally; safe to call repeatedly. */

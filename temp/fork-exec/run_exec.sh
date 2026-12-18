@@ -13,7 +13,7 @@
 # reports 11 * 100 + 2 * 10 + 207 = 1327. A child that kept the parent data
 # would exit 218 and report 1338.
 #
-# The second case builds the same program without forkable_kernel_init. There is no
+# The second case builds the same program without microkernel_init. There is no
 # pristine copy, so the kernel must reject the exec and the child has to exit
 # -1, which the parent sees as status byte 255 and reports as 1375.
 
@@ -66,11 +66,11 @@ echo "PASS both programs kept a frame"
 
 body=$(awk "/^define.*@prog_a[.]coro[(]/,/^}/" "$WORK/init/transformed.ll")
 case "$body" in
-  *"@forkable_kernel_request_exec"*) : ;;
+  *"@microkernel_request_exec"*) : ;;
   *) echo "FAIL prog_a lost its exec request"; exit 1 ;;
 esac
 case "$body" in
-  *"@forkable_kernel_request_fork"*) : ;;
+  *"@microkernel_request_fork"*) : ;;
   *) echo "FAIL prog_a lost its fork request"; exit 1 ;;
 esac
 echo "PASS the child exec and the parent fork both use a kernel request"

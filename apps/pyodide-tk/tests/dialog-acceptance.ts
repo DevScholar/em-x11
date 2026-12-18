@@ -24,7 +24,11 @@ interface DialogState {
   heartbeat: number;
   status: string;
   buttons: Record<string, Box>;
-  dialog: { path: string; buttons: Record<string, Box> } | null;
+  dialog: {
+    path: string;
+    buttons: Record<string, Box>;
+    items?: Record<string, Box>;
+  } | null;
 }
 
 interface PollLossState {
@@ -142,6 +146,113 @@ function centerOf(box: Box): { x: number; y: number } {
   return { x: box.x + Math.floor(box.width / 2), y: box.y + Math.floor(box.height / 2) };
 }
 
+interface PickerCase {
+  name: string;
+  button: string;
+  confirm: string;
+  statusPrefix: string;
+  expected: string;
+  item?: string;
+  clickButton?: string;
+}
+
+async function runPickerCase(spec: PickerCase): Promise<void> {
+  const before = readState();
+  if (!before) {
+    record(`${spec.name} main window state is readable`, false, 'state=null');
+    return;
+  }
+  clickCanvasPoint(centerOf(before.buttons[spec.button]));
+  const opened = await waitFor(
+    `${spec.name} dialog`,
+    () => {
+      const state = readState();
+      return state?.dialog ? state : null;
+    },
+    20000,
+  );
+  let dialog = opened.dialog!;
+  if (spec.item) {
+    const ready = await waitFor(
+      `${spec.name} item row`,
+      () => {
+        const state = readState();
+        return state?.dialog?.items?.[spec.item!] ? state : null;
+      },
+      5000,
+    );
+    dialog = ready.dialog!;
+  }
+  record(
+    `${spec.name} opens a Toplevel dialog with its own controls`,
+    Boolean(dialog.buttons[spec.confirm]?.width) && Boolean(dialog.buttons.cancel?.width),
+    `buttons=${Object.keys(dialog.buttons).join(',')}`,
+  );
+  if (spec.item) {
+    record(
+      `${spec.name} lists ${spec.item}`,
+      Boolean(dialog.items?.[spec.item]?.width),
+      `items=${Object.keys(dialog.items ?? {}).join(',')}`,
+    );
+  }
+  globalScope.__dialogStage = `${spec.name}-open`;
+
+  const heartbeatBefore = opened.heartbeat;
+  const framesBefore = frameCount;
+  await sleep(800);
+  const during = readState()!;
+  record(
+    `${spec.name} heartbeat keeps counting while the dialog is open`,
+    during.heartbeat - heartbeatBefore >= 4,
+    `${heartbeatBefore} -> ${during.heartbeat}`,
+  );
+  record(
+    `${spec.name} page stays responsive while the dialog is open`,
+    frameCount - framesBefore >= 10,
+    `animation frames ${framesBefore} -> ${frameCount}`,
+  );
+
+  if (spec.item) {
+    const itemBox = readState()!.dialog?.items?.[spec.item];
+    if (itemBox) {
+      clickCanvasPoint(centerOf(itemBox));
+      await sleep(150);
+    }
+  }
+  if (spec.clickButton) {
+    const control = readState()!.dialog?.buttons[spec.clickButton];
+    record(
+      `${spec.name} exposes the ${spec.clickButton} control`,
+      Boolean(control?.width),
+      `buttons=${Object.keys(readState()!.dialog?.buttons ?? {}).join(',')}`,
+    );
+    if (control) {
+      clickCanvasPoint(centerOf(control));
+      await sleep(150);
+    }
+  }
+  const confirmBox = readState()!.dialog?.buttons[spec.confirm];
+  if (!confirmBox) {
+    record(`${spec.name} confirm control is clickable`, false, 'confirm=null');
+    return;
+  }
+  clickCanvasPoint(centerOf(confirmBox));
+  const returned = await waitFor(
+    `${spec.name} return`,
+    () => {
+      const state = readState();
+      return state && state.status.startsWith(spec.statusPrefix) ? state : null;
+    },
+    20000,
+  );
+  record(
+    `${spec.name} returns the value read from its widgets and the main window shows it`,
+    returned.status === spec.expected && returned.dialog === null,
+    `status=${JSON.stringify(returned.status)}`,
+  );
+  globalScope.__dialogStage = `${spec.name}-done`;
+}
+
 async function run(): Promise<void> {
   const pythonCode = await fetch('/examples/dialog-acceptance/demo.py').then((response) => {
     if (!response.ok) throw new Error(`fetch demo.py: ${response.status}`);
@@ -167,6 +278,14 @@ async function run(): Promise<void> {
     'main window exposes both message box buttons',
     Boolean(initial.buttons.showinfo?.width) && Boolean(initial.buttons.askokcancel?.width),
     `showinfo=${JSON.stringify(initial.buttons.showinfo)} askokcancel=${JSON.stringify(initial.buttons.askokcancel)}`,
+  );
+  record(
+    'main window exposes the file and colour picker buttons',
+    Boolean(initial.buttons.openfile?.width) &&
+      Boolean(initial.buttons.savefile?.width) &&
+      Boolean(initial.buttons.askdirectory?.width) &&
+      Boolean(initial.buttons.askcolor?.width),
+    `openfile=${Boolean(initial.buttons.openfile?.width)} savefile=${Boolean(initial.buttons.savefile?.width)} askdirectory=${Boolean(initial.buttons.askdirectory?.width)} askcolor=${Boolean(initial.buttons.askcolor?.width)}`,
   );
 
   /* ---- idle heartbeat ------------------------------------------------ */
@@ -316,6 +435,45 @@ async function run(): Promise<void> {
       `status=${JSON.stringify(returned.status)}`,
     );
   }
+
+  /* ---- askopenfilename ----------------------------------------------- */
+  await runPickerCase({
+    name: 'askopenfilename',
+    button: 'openfile',
+    confirm: 'open',
+    statusPrefix: 'open returned:',
+    expected: 'open returned: /tmp/em-x11-picker/open-me.txt',
+    item: 'open-me.txt',
+  });
+
+  /* ---- asksaveasfilename --------------------------------------------- */
+  await runPickerCase({
+    name: 'asksaveasfilename',
+    button: 'savefile',
+    confirm: 'save',
+    statusPrefix: 'save returned:',
+    expected: 'save returned: /tmp/em-x11-picker/saved.txt',
+  });
+
+  /* ---- askdirectory --------------------------------------------------- */
+  await runPickerCase({
+    name: 'askdirectory',
+    button: 'askdirectory',
+    confirm: 'select',
+    statusPrefix: 'directory returned:',
+    expected: 'directory returned: /tmp/em-x11-picker/subdir',
+    item: 'subdir',
+  });
+
+  /* ---- askcolor ------------------------------------------------------- */
+  await runPickerCase({
+    name: 'askcolor',
+    button: 'askcolor',
+    confirm: 'ok',
+    statusPrefix: 'color returned:',
+    expected: "color returned: ((74, 217, 196), '#4ad9c4')",
+    clickButton: 'teal',
+  });
 
   /* ---- worker health -------------------------------------------------- */
   {

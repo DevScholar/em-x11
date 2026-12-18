@@ -17,14 +17,14 @@
 #include <stddef.h>
 #include <sys/wait.h>
 
-extern int forkable_fork(void);
-extern void forkable_execve_path(const char *path, const char *const *argv,
+extern int microkernel_fork(void);
+extern void microkernel_execve_path(const char *path, const char *const *argv,
                                  const char *const *envp);
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_resume(void);
-extern int forkable_kernel_run_status(void);
-extern void forkable_kernel_complete_exec(int code);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
+extern int microkernel_resume(void);
+extern int microkernel_run_status(void);
+extern void microkernel_complete_exec(int code);
 extern void *prog_a_coro(int initial) __asm__("prog_a.coro");
 
 static const char *exec_path = "/bin/prog_b";
@@ -34,9 +34,9 @@ static int program_counter = 0;
 
 int prog_a(int initial) {
   program_counter = 11;
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
-    forkable_execve_path(exec_path, exec_arguments, exec_environment);
+    microkernel_execve_path(exec_path, exec_arguments, exec_environment);
     return 99;
   }
   int status = -1;
@@ -47,14 +47,14 @@ int prog_a(int initial) {
 // The host drives the parent in two calls. The first runs until the child asks
 // for another instance, the second continues after the host has the exit code.
 int em_x11_exec_start(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = prog_a_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
 
-int em_x11_exec_status(void) { return forkable_kernel_run_status(); }
+int em_x11_exec_status(void) { return microkernel_run_status(); }
 
 int em_x11_exec_finish(int code) {
-  forkable_kernel_complete_exec(code);
-  return forkable_kernel_resume();
+  microkernel_complete_exec(code);
+  return microkernel_resume();
 }

@@ -17,8 +17,8 @@
 #include <string.h>
 
 extern int em_x11_fork_demo(void);
-extern int forkable_kernel_arena_bytes(void);
-extern int forkable_kernel_arena_limit(void);
+extern int microkernel_arena_bytes(void);
+extern int microkernel_arena_limit(void);
 
 static XtAppContext demo_app;
 static Widget demo_shell;
@@ -87,8 +87,8 @@ int main(int argc, char** argv) {
 
   // The largest break the client reached while it forked. It is the number that
   // decides whether the arena stride covers a toolkit client.
-  int heap_peak = forkable_kernel_arena_bytes();
-  int heap_limit = forkable_kernel_arena_limit();
+  int heap_peak = microkernel_arena_bytes();
+  int heap_limit = microkernel_arena_limit();
   printf("fork-hello: heap peak %d limit %d\n", heap_peak, heap_limit);
 
   char title[64];

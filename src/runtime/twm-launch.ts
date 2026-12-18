@@ -23,16 +23,20 @@ import type { Process } from '../api/types.js';
 
 const TWMRC_PATH = '/em-x11.twmrc';
 
-/* Mirrors ignored-area/third-party/twm/src/system.twmrc with two em-x11 specific
- * additions; see prior revision history for the full justification.
+/* Mirrors ignored-area/third-party/twm/src/system.twmrc with one em-x11
+ * specific addition; see prior revision history for the full justification.
  *   RandomPlacement   — interactive placement deadlocks our browser world
- *   OpaqueMove        — GXxor rubber-band can't be undone on Canvas 2D */
+ *
+ * OpaqueMove is deliberately absent. Move used to fall back to opaque
+ * dragging because the Canvas 2D backend dropped GXxor, which left twm's
+ * rubber band unrenderable and unerasable. The host now keeps a
+ * screen-space XOR overlay for GXxor line drawing, so twm can use its
+ * normal outline drag again. */
 const TWMRC = `
 NoGrabServer
 RestartPreviousState
 DecorateTransients
 RandomPlacement
-OpaqueMove
 TitleFont "-adobe-helvetica-bold-r-normal--*-120-*-*-*-*-*-*"
 ResizeFont "-adobe-helvetica-bold-r-normal--*-120-*-*-*-*-*-*"
 MenuFont "-adobe-helvetica-bold-r-normal--*-120-*-*-*-*-*-*"

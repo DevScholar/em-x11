@@ -1,6 +1,9 @@
 #include "em_x11_internal.h"
+#include "wait_core.h"
 
 #include <X11/Xutil.h>
+#include <X11/extensions/Xrandr.h>
+#include <emscripten.h>
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -22,6 +25,89 @@ static bool g_display_open = false;
 static int g_open_count = 0;
 
 Display* em_x11_get_display(void) { return &g_display; }
+
+/* Defined in bridges.c so the EM_JS body and the JS library stub stay in
+ * the same file. Kept as a plain declaration here because the rest of the
+ * display code lives below. */
+int em_x11_js_pending_screen_size(int* out);
+
+static void push_root_screen_notifies(Display* dpy, EmX11Window* root) {
+  if (root && (root->event_mask & StructureNotifyMask)) {
+    XEvent ev = {0};
+    ev.type = ConfigureNotify;
+    ev.xconfigure.serial = dpy->request;
+    ev.xconfigure.send_event = False;
+    ev.xconfigure.display = dpy;
+    ev.xconfigure.event = root->id;
+    ev.xconfigure.window = root->id;
+    ev.xconfigure.x = 0;
+    ev.xconfigure.y = 0;
+    ev.xconfigure.width = (int)root->width;
+    ev.xconfigure.height = (int)root->height;
+    ev.xconfigure.border_width = 0;
+    ev.xconfigure.above = None;
+    ev.xconfigure.override_redirect = False;
+    em_x11_event_queue_push(dpy, &ev);
+  }
+  if (dpy->randr_root_mask & RRScreenChangeNotifyMask) {
+    /* XEvent is the queue slot size, so fill through a full-width union
+     * instead of pushing a narrower struct into a ring of XEvents. */
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    XRRScreenChangeNotifyEvent* change = (XRRScreenChangeNotifyEvent*)&ev;
+    change->type = EM_X11_RANDR_EVENT_BASE + RRScreenChangeNotify;
+    change->serial = dpy->request;
+    change->send_event = False;
+    change->display = dpy;
+    change->window = dpy->screens[0].root;
+    change->root = dpy->screens[0].root;
+    change->timestamp = CurrentTime;
+    change->config_timestamp = CurrentTime;
+    change->size_index = 0;
+    change->rotation = RR_Rotate_0;
+    change->width = (int)dpy->screens[0].width;
+    change->height = (int)dpy->screens[0].height;
+    em_x11_event_queue_push(dpy, &ev);
+  }
+}
+
+/* Apply one screen size to one client Display. No wake here: the host
+ * broadcasts the wake from JS after every connection has been updated,
+ * so a producer cannot resume a stack in the middle of this loop. */
+static void apply_screen_size(Display* dpy, int width, int height) {
+  if (!dpy || !g_display_open || width <= 0 || height <= 0)
+    return;
+  Screen* screen = &dpy->screens[0];
+  if ((int)screen->width == width && (int)screen->height == height)
+    return;
+  screen->width = (unsigned int)width;
+  screen->height = (unsigned int)height;
+  /* Keep the reported physical size at 96 dpi so Tk's point and pixel
+   * conversions stay consistent across a resize. */
+  screen->mwidth = (width * 254 + 480) / 960;
+  screen->mheight = (height * 254 + 480) / 960;
+
+  EmX11Window* root = em_x11_window_find(dpy, screen->root);
+  if (root) {
+    root->width = (unsigned int)width;
+    root->height = (unsigned int)height;
+  }
+  dpy->request++;
+  push_root_screen_notifies(dpy, root);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void em_x11_screen_resize(int width, int height) {
+  apply_screen_size(&g_display, width, height);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void em_x11_apply_pending_screen_size(void) {
+  int size[2] = {0, 0};
+  if (!em_x11_js_pending_screen_size(size))
+    return;
+  apply_screen_size(&g_display, size[0], size[1]);
+}
 
 XID em_x11_next_xid(Display* dpy) {
   /* x11protocol.txt §935: client-allocated IDs are formed by ORing
@@ -141,8 +227,14 @@ Display* XOpenDisplay(const char* display_name) {
     return &g_display;
   }
 
-  int screen_w = env_override("EM_X11_SCREEN_WIDTH", EM_X11_SCREEN_WIDTH);
-  int screen_h = env_override("EM_X11_SCREEN_HEIGHT", EM_X11_SCREEN_HEIGHT);
+  int pending_size[2] = {0, 0};
+  bool has_pending = em_x11_js_pending_screen_size(pending_size) != 0;
+  int screen_w = has_pending && pending_size[0] > 0
+                   ? pending_size[0]
+                   : env_override("EM_X11_SCREEN_WIDTH", EM_X11_SCREEN_WIDTH);
+  int screen_h = has_pending && pending_size[1] > 0
+                   ? pending_size[1]
+                   : env_override("EM_X11_SCREEN_HEIGHT", EM_X11_SCREEN_HEIGHT);
 
   memset(&g_display, 0, sizeof(g_display));
 
@@ -261,6 +353,11 @@ Display* XOpenDisplay(const char* display_name) {
   g_display.screen0.root = root_xid;
 
   em_x11_js_init(screen_w, screen_h);
+
+  /* The wait core applies this instance's screen size when a suspended
+   * stack resumes. The Tcl-only build links wait_core.c without this
+   * file, which leaves the hook null and costs nothing. */
+  em_x11_wait_set_screen_apply(em_x11_apply_pending_screen_size);
 
   g_display_open = true;
   g_open_count = 1;

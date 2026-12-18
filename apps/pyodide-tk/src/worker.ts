@@ -786,6 +786,337 @@ def _em_x11_messagebox_show(title=None, message=None, _icon=None, _type=None, **
     return answer[0] if answer[0] is not None else 'ok'
 
 _em_x11_messagebox._show = _em_x11_messagebox_show
+
+# Modal file and colour pickers.
+#
+# tk_getOpenFile, tk_getSaveFile, tk_chooseDirectory and tk_chooseColor
+# enter the same Tcl wait as tk_messageBox, so the four Python entry points
+# get the message box treatment: a Toplevel dialog whose loop pumps Tk,
+# runs queued callbacks and yields every 5 ms. The file pickers return a
+# path string or an empty string, and the colour chooser returns an
+# (rgb, '#rrggbb') pair or (None, None), which is what the tkinter modules
+# already produce.
+import os as _em_x11_os
+import tkinter.filedialog as _em_x11_filedialog
+import tkinter.colorchooser as _em_x11_colorchooser
+
+def _em_x11_picker_parent(master, options):
+    parent = options.get('parent') or master or tkinter._default_root
+    if parent is None:
+        raise RuntimeError('dialog: no default root window')
+    return parent
+
+def _em_x11_picker_place(dialog, parent):
+    dialog.update_idletasks()
+    width = dialog.winfo_reqwidth()
+    height = dialog.winfo_reqheight()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+    y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
+    dialog.geometry('+%d+%d' % (x, y))
+    dialog.lift()
+    dialog.update_idletasks()
+
+def _em_x11_picker_run(dialog, parent, done):
+    _em_x11_picker_place(dialog, parent)
+    try:
+        while not done[0]:
+            _em_x11_pump_events(parent.tk)
+            _em_x11_run_pending()
+            if not done[0]:
+                run_sync(asyncio.sleep(0.005))
+    finally:
+        try:
+            dialog.destroy()
+        except Exception:
+            pass
+
+_EM_X11_PICKER_CONFIRM = {'open': 'Open', 'save': 'Save', 'directory': 'Select'}
+_EM_X11_PICKER_TITLE = {
+    'open': 'Open File',
+    'save': 'Save File',
+    'directory': 'Choose a Directory',
+}
+
+def _em_x11_make_file_picker_show(mode):
+    def _em_x11_file_picker_show(self, **options):
+        self.options.update(options)
+        self._fixoptions()
+        settings = self.options
+        parent = _em_x11_picker_parent(self.master, settings)
+        title = settings.get('title') or _EM_X11_PICKER_TITLE[mode]
+        initialdir = settings.get('initialdir') or _em_x11_os.getcwd()
+        initialfile = settings.get('initialfile') or ''
+        defaultextension = settings.get('defaultextension') or ''
+        multiple = bool(settings.get('multiple')) and mode == 'open'
+        current = [_em_x11_os.path.abspath(initialdir)]
+        result = ['']
+        done = [False]
+
+        dialog = tkinter.Toplevel(parent)
+        dialog.title(title)
+        dialog.configure(bg='#ffffff', highlightbackground='#8a8a8a',
+                         highlightthickness=1)
+        dialog.resizable(False, False)
+        try:
+            dialog.transient(parent.winfo_toplevel())
+        except Exception:
+            pass
+
+        tkinter.Label(dialog, text='Directory', font=('Helvetica', 15),
+                      bg='#ffffff').pack(anchor='w', padx=24, pady=(18, 2))
+        directory_row = tkinter.Frame(dialog, bg='#ffffff')
+        directory_row.pack(fill='x', padx=24)
+        directory_name = tkinter.StringVar(value=current[0])
+        directory_entry = tkinter.Entry(directory_row, textvariable=directory_name,
+                                        font=('Helvetica', 15), width=48)
+        directory_entry.pack(side='left', fill='x', expand=1)
+
+        def go_to_typed_directory():
+            path = directory_name.get().strip()
+            if path and _em_x11_os.path.isdir(path):
+                enter_directory(path)
+
+        tkinter.Button(directory_row, text='Go', font=('Helvetica', 14),
+                       padx=16, pady=6,
+                       command=go_to_typed_directory).pack(side='left', padx=(8, 0))
+        tkinter.Button(directory_row, text='Up', font=('Helvetica', 14),
+                       padx=16, pady=6,
+                       command=lambda: enter_directory(
+                           _em_x11_os.path.dirname(current[0]))).pack(side='left', padx=(8, 0))
+
+        listing_frame = tkinter.Frame(dialog, bg='#ffffff')
+        listing_frame.pack(fill='both', expand=1, padx=24, pady=(10, 10))
+        listings = tkinter.Listbox(listing_frame, height=9, width=52,
+                                   font=('Helvetica', 16), exportselection=False,
+                                   activestyle='dotbox')
+        listings.pack(side='left', fill='both', expand=1)
+        listings_scroll = tkinter.Scrollbar(listing_frame, command=listings.yview)
+        listings_scroll.pack(side='right', fill='y')
+        listings.configure(yscrollcommand=listings_scroll.set)
+
+        name_row = tkinter.Frame(dialog, bg='#ffffff')
+        name_row.pack(fill='x', padx=24)
+        tkinter.Label(name_row, text='Name', font=('Helvetica', 15),
+                      bg='#ffffff').pack(side='left')
+        file_name = tkinter.StringVar(value=initialfile)
+        tkinter.Entry(name_row, textvariable=file_name, font=('Helvetica', 16),
+                      width=42).pack(side='left', fill='x', expand=1, padx=(10, 0))
+
+        def refresh():
+            directory_name.set(current[0])
+            listings.delete(0, tkinter.END)
+            try:
+                names = sorted(_em_x11_os.listdir(current[0]))
+            except OSError:
+                names = []
+            parent_directory = _em_x11_os.path.dirname(current[0])
+            if parent_directory and parent_directory != current[0]:
+                listings.insert(tkinter.END, '../')
+            for name in names:
+                path = _em_x11_os.path.join(current[0], name)
+                if _em_x11_os.path.isdir(path):
+                    listings.insert(tkinter.END, name + '/' if mode != 'directory' else name)
+                elif mode != 'directory':
+                    listings.insert(tkinter.END, name)
+
+        def enter_directory(path):
+            path = _em_x11_os.path.normpath(path)
+            if not _em_x11_os.path.isdir(path):
+                try:
+                    dialog.bell()
+                except Exception:
+                    pass
+                return
+            current[0] = path
+            refresh()
+
+        def select_entry(event=None):
+            selection = listings.curselection()
+            if not selection:
+                return
+            name = listings.get(selection[0])
+            if name == '../':
+                if mode == 'directory':
+                    file_name.set('..')
+                else:
+                    enter_directory(_em_x11_os.path.dirname(current[0]))
+                return
+            if name.endswith('/'):
+                directory = name[:-1]
+                if mode == 'directory':
+                    file_name.set(directory)
+                else:
+                    enter_directory(_em_x11_os.path.join(current[0], directory))
+                return
+            file_name.set(name)
+
+        def confirm(event=None):
+            name = file_name.get().strip()
+            if not name:
+                path = current[0] if mode == 'directory' else ''
+            elif _em_x11_os.path.isabs(name):
+                path = name
+            else:
+                path = _em_x11_os.path.join(current[0], name)
+            path = _em_x11_os.path.normpath(path) if path else ''
+            if mode == 'directory':
+                if not path or not _em_x11_os.path.isdir(path):
+                    try:
+                        dialog.bell()
+                    except Exception:
+                        pass
+                    return
+            elif _em_x11_os.path.isdir(path):
+                enter_directory(path)
+                return
+            elif not path:
+                try:
+                    dialog.bell()
+                except Exception:
+                    pass
+                return
+            if mode == 'save' and defaultextension and not _em_x11_os.path.splitext(path)[1]:
+                path += defaultextension
+            result[0] = path
+            done[0] = True
+
+        def cancel(event=None):
+            result[0] = ''
+            done[0] = True
+
+        button_row = tkinter.Frame(dialog, bg='#ffffff')
+        button_row.pack(fill='x', padx=24, pady=(0, 18))
+        tkinter.Button(button_row, text=_EM_X11_PICKER_CONFIRM[mode],
+                       font=('Helvetica', 16), padx=28, pady=12,
+                       command=confirm).pack(side='right', padx=6)
+        tkinter.Button(button_row, text='Cancel', font=('Helvetica', 16),
+                       padx=28, pady=12,
+                       command=cancel).pack(side='right', padx=6)
+
+        listings.bind('<ButtonRelease-1>', select_entry)
+        listings.bind('<Double-Button-1>', lambda event: confirm())
+        dialog.bind('<Return>', confirm)
+        dialog.bind('<Escape>', cancel)
+        dialog.protocol('WM_DELETE_WINDOW', cancel)
+        refresh()
+
+        _em_x11_picker_run(dialog, parent, done)
+        path = result[0]
+        if path:
+            self.options['initialdir'] = _em_x11_os.path.dirname(path)
+            self.options['initialfile'] = _em_x11_os.path.basename(path)
+        self.filename = path
+        if mode == 'directory':
+            self.directory = path
+        if multiple:
+            return (path,) if path else ()
+        return path
+    return _em_x11_file_picker_show
+
+_em_x11_filedialog.Open.show = _em_x11_make_file_picker_show('open')
+_em_x11_filedialog.SaveAs.show = _em_x11_make_file_picker_show('save')
+_em_x11_filedialog.Directory.show = _em_x11_make_file_picker_show('directory')
+
+_EM_X11_PICKER_COLORS = (
+    ('Red', '#d94a4a'),
+    ('Green', '#3fa34d'),
+    ('Blue', '#4a7bd9'),
+    ('Yellow', '#d9c34a'),
+    ('Purple', '#9b4ad9'),
+    ('Teal', '#4ad9c4'),
+    ('Orange', '#e08a3c'),
+    ('Gray', '#8a8a8a'),
+)
+
+def _em_x11_color_picker_show(self, **options):
+    self.options.update(options)
+    self._fixoptions()
+    settings = self.options
+    parent = _em_x11_picker_parent(self.master, settings)
+    title = settings.get('title') or 'Choose a Color'
+    initial = settings.get('initialcolor') or '#4a90d9'
+    if isinstance(initial, tuple) and len(initial) == 3:
+        initial = '#%02x%02x%02x' % initial
+    result = [(None, None)]
+    done = [False]
+
+    dialog = tkinter.Toplevel(parent)
+    dialog.title(title)
+    dialog.configure(bg='#ffffff', highlightbackground='#8a8a8a',
+                     highlightthickness=1)
+    dialog.resizable(False, False)
+    try:
+        dialog.transient(parent.winfo_toplevel())
+    except Exception:
+        pass
+
+    preview = tkinter.Frame(dialog, width=220, height=64, bg=str(initial),
+                            relief='solid', bd=1)
+    preview.pack(padx=24, pady=(20, 12))
+    preview.pack_propagate(False)
+
+    swatch_row = tkinter.Frame(dialog, bg='#ffffff')
+    swatch_row.pack(padx=24)
+    for label, value in _EM_X11_PICKER_COLORS:
+        swatch = tkinter.Button(swatch_row, text=label, font=('Helvetica', 14),
+                                bg=value, fg='#ffffff', padx=10, pady=8)
+        swatch.configure(command=lambda chosen=value: choose_color(chosen))
+        swatch.pack(side='left', padx=3)
+
+    tkinter.Label(dialog, text='Colour value', font=('Helvetica', 15),
+                  bg='#ffffff').pack(anchor='w', padx=24, pady=(14, 2))
+    color_name = tkinter.StringVar(value=str(initial))
+    color_entry = tkinter.Entry(dialog, textvariable=color_name,
+                                font=('Helvetica', 16), width=16)
+    color_entry.pack(anchor='w', padx=24)
+
+    def choose_color(value):
+        color_name.set(value)
+        preview.configure(bg=value)
+
+    def preview_typed_color(*args):
+        try:
+            preview.configure(bg=color_name.get().strip())
+        except Exception:
+            pass
+    color_name.trace_add('write', preview_typed_color)
+
+    def confirm(event=None):
+        value = color_name.get().strip()
+        try:
+            red, green, blue = dialog.winfo_rgb(value)
+        except Exception:
+            try:
+                dialog.bell()
+            except Exception:
+                pass
+            return
+        triplet = (red // 256, green // 256, blue // 256)
+        result[0] = (triplet, '#%02x%02x%02x' % triplet)
+        done[0] = True
+
+    def cancel(event=None):
+        result[0] = (None, None)
+        done[0] = True
+
+    button_row = tkinter.Frame(dialog, bg='#ffffff')
+    button_row.pack(fill='x', padx=24, pady=18)
+    tkinter.Button(button_row, text='OK', font=('Helvetica', 16),
+                   padx=28, pady=12,
+                   command=confirm).pack(side='right', padx=6)
+    tkinter.Button(button_row, text='Cancel', font=('Helvetica', 16),
+                   padx=28, pady=12,
+                   command=cancel).pack(side='right', padx=6)
+
+    dialog.bind('<Return>', confirm)
+    dialog.bind('<Escape>', cancel)
+    dialog.protocol('WM_DELETE_WINDOW', cancel)
+    color_entry.focus_set()
+
+    _em_x11_picker_run(dialog, parent, done)
+    return result[0]
+
+_em_x11_colorchooser.Chooser.show = _em_x11_color_picker_show
 `);
 
   /* --- Stage: run the user's app ---
@@ -829,7 +1160,9 @@ _em_x11_messagebox._show = _em_x11_messagebox_show
   py.runPython(`
 import js as _js
 def _em_x11_drain(max_n=256):
-    root = tkinter._default_root
+    # IDLE deletes tkinter._default_root while it starts, so look it up
+    # defensively instead of assuming the attribute exists.
+    root = getattr(tkinter, "_default_root", None)
     if root is None:
         return 0
     n = 0

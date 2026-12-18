@@ -75,6 +75,7 @@ EM_JS(void, em_x11_js_open_display, (int connIdPtr, int basePtr, int maskPtr), {
   }
   var info = host.openDisplay(Module);
   if (typeof EmX11Host !== 'undefined') EmX11Host.connId = info.connId;
+  Module['emX11ConnId'] = info.connId;
   HEAP32[connIdPtr >> 2] = info.connId | 0;
   HEAPU32[basePtr >> 2] = info.xidBase >>> 0;
   HEAPU32[maskPtr >> 2] = info.xidMask >>> 0;
@@ -82,6 +83,7 @@ EM_JS(void, em_x11_js_open_display, (int connIdPtr, int basePtr, int maskPtr), {
 
 EM_JS(void, em_x11_js_close_display, (int connId), {
   if (typeof EmX11Host !== 'undefined') EmX11Host.connId = 0;
+  Module['emX11ConnId'] = 0;
   var host = Module['emX11Host'];
   if (host) {
     host.closeDisplay(connId);
@@ -93,6 +95,23 @@ EM_JS(unsigned int, em_x11_js_get_root_window, (void), {
   if (!host)
     return 0;
   return host.getRootWindow() >>> 0;
+});
+
+/* Current size of the Host this module belongs to. Each EmX11 instance
+ * carries its own size, so a client applies the size of the instance it
+ * was spawned under and two instances on one page stay independent. The
+ * wait core reads this after a suspension, which lets a client that the
+ * host could not enter mid-suspension catch up on resume. */
+EM_JS(int, em_x11_js_pending_screen_size, (int* out), {
+  var host = Module['emX11Host'] || globalThis.__emX11Host;
+  if (!host || typeof host.getScreenSize !== 'function')
+    return 0;
+  var size = host.getScreenSize();
+  if (!size)
+    return 0;
+  HEAP32[out >> 2] = size.width | 0;
+  HEAP32[(out + 4) >> 2] = size.height | 0;
+  return 1;
 });
 
 EM_JS(void, em_x11_js_flush, (void), {
@@ -217,10 +236,24 @@ EM_JS(int,
         return n;
       });
 
-/* XQueryTree cross-conn: list mapped children of `parent` (root is the
- * usual caller, from twm's RestartPreviousState walk). Two-call pattern
+/* XQueryTree parent member. Tk's HandleReparentEvent walks the parent
+ * chain until it reaches the root; a parent of None makes that walk loop
+ * on XQueryTree(None) forever, which is what froze the page when twm
+ * reparented a Tk toplevel. The Host tree is the only place that knows a
+ * cross-connection parent, because twm owns the frame. */
+EM_JS(unsigned int, em_x11_js_get_window_parent, (unsigned int id), {
+  var host = Module['emX11Host'];
+  if (!host)
+    return 0;
+  return host.getWindowParent(id >>> 0) >>> 0;
+});
+
+/* XQueryTree cross-conn: list children of `parent` (root is the usual
+ * caller, from twm's RestartPreviousState walk). Two-call pattern
  * matching shape: count first, then fetch into a sized buffer. The
- * count-call stashes the array so the fetch doesn't re-query. */
+ * count-call stashes the array so the fetch doesn't re-query. Unmapped
+ * children stay in the list, same as the parent member above, because a
+ * tree query and a visibility query are different questions. */
 EM_JS(int, em_x11_js_get_window_children_count, (unsigned int parent), {
   var host = Module['emX11Host'];
   if (!host)
@@ -628,11 +661,44 @@ EM_JS(void,
        int x2,
        int y2,
        unsigned int color,
-       int lineWidth),
+       int lineWidth,
+       int gc_function,
+       int subwindowMode),
       {
         var host = Module['emX11Host'];
         if (host)
-          host.onDrawLine(id, x1, y1, x2, y2, color, lineWidth);
+          host.onDrawLine(id,
+                          x1,
+                          y1,
+                          x2,
+                          y2,
+                          color,
+                          lineWidth,
+                          gc_function,
+                          subwindowMode);
+      });
+
+EM_JS(void,
+      em_x11_js_draw_xor_rect,
+      (unsigned int id,
+       int x1,
+       int y1,
+       int x2,
+       int y2,
+       unsigned int color,
+       int lineWidth,
+       int subwindowMode),
+      {
+        var host = Module['emX11Host'];
+        if (host)
+          host.onDrawXorRect(id,
+                             x1,
+                             y1,
+                             x2,
+                             y2,
+                             color,
+                             lineWidth,
+                             subwindowMode);
       });
 
 EM_JS(void,

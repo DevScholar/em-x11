@@ -22,11 +22,11 @@ emcc -emit-llvm -c "$HERE/../../tools/fork-pass/kernel.c" -o "$BUILD/kernel.bc"
   "$BUILD/merged.bc" -o "$BUILD/transformed.bc"
 "$LLVM_BIN/llvm-dis" "$BUILD/transformed.bc" -o "$BUILD/transformed.ll"
 
-if grep -q 'call.*@forkable_fork(' "$BUILD/transformed.ll"; then
+if grep -q 'call.*@microkernel_fork(' "$BUILD/transformed.ll"; then
   echo "FAIL a fork call survived the transform"
   exit 1
 fi
-grep -q '@forkable_shared_regions = constant ptr @forkable.private.shared' "$BUILD/transformed.ll"
+grep -q '@microkernel_shared_regions = constant ptr @forkable.private.shared' "$BUILD/transformed.ll"
 grep -q '@__heap_base = extern_weak global i8' "$BUILD/transformed.ll"
 
 emcc "$BUILD/transformed.bc" -o "$BUILD/fork-heap.wasm" --no-entry \

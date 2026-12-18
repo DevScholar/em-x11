@@ -6,8 +6,9 @@
 #   app   tools/probes/tk/run-child.sh  createEmX11 plus child_process.spawn
 #   wait  tools/probes/wait/run.sh      wait-core unit suite, no browser
 #   base  tools/probes/base/run.sh      Tcl-only runtime on its own
+#   screen tools/probes/screen/run.sh   resize protocol and twm + Tk drag
 #
-# Usage: bash tools/probes/run-all.sh [host] [app] [wait] [base]
+# Usage: bash tools/probes/run-all.sh [host] [app] [wait] [base] [screen]
 #
 # No arguments runs all four. Every requested suite runs even when an
 # earlier one fails, and the summary at the end reports the check count
@@ -73,7 +74,7 @@ run_suite() {
 
 requested=("$@")
 if [ ${#requested[@]} -eq 0 ]; then
-  requested=(host app wait base)
+  requested=(host app wait base screen)
 fi
 
 for suite in "${requested[@]}"; do
@@ -82,8 +83,9 @@ for suite in "${requested[@]}"; do
     app)  run_suite app  "$ROOT/tools/probes/tk/run-child.sh" "$ROOT/tools/probes/tk/result-child.json" ;;
     wait) run_suite wait "$ROOT/tools/probes/wait/run.sh" "$ROOT/tools/probes/wait/result.json" ;;
     base) run_suite base "$ROOT/tools/probes/base/run.sh" "$ROOT/tools/probes/base/result.json" ;;
+    screen) run_suite screen "$ROOT/tools/probes/screen/run.sh" "$ROOT/tools/probes/screen/result.json" ;;
     *)
-      echo "unknown suite: $suite (expected host, app, wait or base)" >&2
+      echo "unknown suite: $suite (expected host, app, wait, base or screen)" >&2
       exit 2
       ;;
   esac

@@ -21,6 +21,8 @@ static void apply_values(GC gc, unsigned long valuemask, XGCValues* values) {
     gc->line_style = values->line_style;
   if (valuemask & GCFillStyle)
     gc->fill_style = values->fill_style;
+  if (valuemask & GCSubwindowMode)
+    gc->subwindow_mode = values->subwindow_mode;
   if (valuemask & GCFont)
     gc->font = values->font;
   if (valuemask & GCTile)
@@ -50,6 +52,7 @@ GC XCreateGC(Display* display,
   gc->line_style = LineSolid;
   gc->fill_style = FillSolid;
   gc->function = GXcopy;
+  gc->subwindow_mode = ClipByChildren;
   gc->font = None;
   gc->tile = None;
   gc->stipple = None;
@@ -81,6 +84,7 @@ int XCopyGC(Display* display, GC src, unsigned long valuemask, GC dst) {
   v.line_style = src->line_style;
   v.fill_style = src->fill_style;
   v.function = src->function;
+  v.subwindow_mode = src->subwindow_mode;
   v.font = src->font;
   v.tile = src->tile;
   v.stipple = src->stipple;
@@ -109,6 +113,8 @@ int XGetGCValues(Display* display,
     values_return->fill_style = gc->fill_style;
   if (valuemask & GCFunction)
     values_return->function = gc->function;
+  if (valuemask & GCSubwindowMode)
+    values_return->subwindow_mode = gc->subwindow_mode;
   if (valuemask & GCFont)
     values_return->font = gc->font;
   if (valuemask & GCTile)
@@ -279,7 +285,8 @@ int XSetPlaneMask(Display* dpy, GC gc, unsigned long plane_mask) {
 }
 int XSetSubwindowMode(Display* dpy, GC gc, int subwindow_mode) {
   (void)dpy;
-  (void)gc;
-  (void)subwindow_mode;
+  if (!gc)
+    return 0;
+  gc->subwindow_mode = subwindow_mode;
   return 1;
 }

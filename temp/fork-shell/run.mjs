@@ -69,42 +69,42 @@ function sessionStatus(session) {
 
 function readExecRequest(instance, slot) {
   const path = instance.UTF8ToString(
-    instance._forkable_kernel_exec_slot_path(slot),
+    instance._microkernel_exec_slot_path(slot),
   );
   const argumentVector = [];
   for (
     let index = 0;
-    index < instance._forkable_kernel_exec_slot_argc(slot);
+    index < instance._microkernel_exec_slot_argc(slot);
     index++
   ) {
     argumentVector.push(
       instance.UTF8ToString(
-        instance._forkable_kernel_exec_slot_argv(slot, index),
+        instance._microkernel_exec_slot_argv(slot, index),
       ),
     );
   }
   const environment = [];
   for (
     let index = 0;
-    index < instance._forkable_kernel_exec_slot_envc(slot);
+    index < instance._microkernel_exec_slot_envc(slot);
     index++
   ) {
     environment.push(
-      instance.UTF8ToString(instance._forkable_kernel_exec_slot_env(slot, index)),
+      instance.UTF8ToString(instance._microkernel_exec_slot_env(slot, index)),
     );
   }
   const descriptors = [];
   for (
     let index = 0;
-    index < instance._forkable_kernel_exec_slot_fd_count(slot);
+    index < instance._microkernel_exec_slot_fd_count(slot);
     index++
   ) {
     descriptors.push({
-      fd: instance._forkable_kernel_exec_slot_fd(slot, index),
-      mode: instance._forkable_kernel_exec_slot_fd_mode(slot, index),
-      token: instance._forkable_kernel_exec_slot_fd_token(slot, index),
-      offset: instance._forkable_kernel_exec_slot_fd_offset(slot, index),
-      size: instance._forkable_kernel_exec_slot_fd_file_size(slot, index),
+      fd: instance._microkernel_exec_slot_fd(slot, index),
+      mode: instance._microkernel_exec_slot_fd_mode(slot, index),
+      token: instance._microkernel_exec_slot_fd_token(slot, index),
+      offset: instance._microkernel_exec_slot_fd_offset(slot, index),
+      size: instance._microkernel_exec_slot_fd_file_size(slot, index),
     });
   }
   return { path, argumentVector, environment, descriptors };
@@ -126,7 +126,7 @@ async function startProgram(parentSession, request, slot) {
   // another program starts asks the host, whose table is the one the shell
   // started with.
   if (!parentSession.isShell) {
-    instance._forkable_kernel_enable_host_names(1);
+    instance._microkernel_enable_host_names(1);
   }
   for (const descriptor of request.descriptors) {
     // A named file slot belongs to the instance that opened it, so a descriptor
@@ -142,13 +142,13 @@ async function startProgram(parentSession, request, slot) {
       }
       const handle = nextEndpointToken++;
       fileEndpoints.set(handle, endpoint);
-      instance._forkable_kernel_attach_file_remote(
+      instance._microkernel_attach_file_remote(
         descriptor.fd,
         handle,
         descriptor.offset,
         descriptor.size,
       );
-      endpoint.session.instance._forkable_kernel_host_file_hold(
+      endpoint.session.instance._microkernel_host_file_hold(
         endpoint.token,
         1,
       );
@@ -176,9 +176,9 @@ async function startProgram(parentSession, request, slot) {
       endpoints.set(token, inherited);
     }
     if (descriptor.mode === 2 || descriptor.mode === 3) {
-      instance._forkable_kernel_attach_relay(descriptor.fd, token);
+      instance._microkernel_attach_relay(descriptor.fd, token);
     } else {
-      instance._forkable_kernel_attach_relay_read(descriptor.fd, token);
+      instance._microkernel_attach_relay_read(descriptor.fd, token);
     }
     relays.add(token);
   }
@@ -191,7 +191,7 @@ async function startProgram(parentSession, request, slot) {
     '',
   ].join('\0');
   const bytes = new TextEncoder().encode(block);
-  instance.HEAPU8.set(bytes, instance._forkable_kernel_argument_block());
+  instance.HEAPU8.set(bytes, instance._microkernel_argument_block());
   const session = {
     instance,
     parent: parentSession,
@@ -219,7 +219,7 @@ function completeSession(session) {
   session.finished = true;
   if (session.path === '/bin/deep') {
     deepCode = session.code;
-    deepPark = session.instance._forkable_kernel_relay_stalls();
+    deepPark = session.instance._microkernel_relay_stalls();
   }
   const parentSession = session.parent;
   if (parentSession === null) {
@@ -237,7 +237,7 @@ function completeSession(session) {
       readWaiters.set(endpoint, kept);
     } else {
       readWaiters.delete(endpoint);
-      endpoint.session.instance._forkable_kernel_unregister_host_reader(
+      endpoint.session.instance._microkernel_unregister_host_reader(
         endpoint.token,
       );
     }
@@ -246,7 +246,7 @@ function completeSession(session) {
   // happens here, so an unlink inside the nested program still reads back right,
   // and the slot frees when the nested program is done.
   for (const endpoint of session.files) {
-    endpoint.session.instance._forkable_kernel_host_file_hold(
+    endpoint.session.instance._microkernel_host_file_hold(
       endpoint.token,
       -1,
     );
@@ -259,11 +259,11 @@ function completeSession(session) {
     parentSession.finished = true;
     return;
   }
-  parentSession.instance._forkable_kernel_complete_exec_slot(
+  parentSession.instance._microkernel_complete_exec_slot(
     session.slot,
     session.code,
   );
-  parentSession.instance._forkable_kernel_resume();
+  parentSession.instance._microkernel_resume();
 }
 
 // A name is visible to the program that created it and to the programs that
@@ -276,8 +276,8 @@ function findNameInChain(session, name) {
     if (ancestor.isShell) {
       continue;
     }
-    ancestor.instance.HEAPU8.set(bytes, ancestor.instance._forkable_kernel_host_name());
-    const slot = ancestor.instance._forkable_kernel_host_file_find();
+    ancestor.instance.HEAPU8.set(bytes, ancestor.instance._microkernel_host_name());
+    const slot = ancestor.instance._microkernel_host_file_find();
     if (slot >= 0) {
       return { session: ancestor, slot };
     }
@@ -311,12 +311,12 @@ function addReadWaiter(endpoint, session, token) {
 // that pipe is the one that wakes.
 function drainHostWakes(session) {
   const instance = session.instance;
-  const count = instance._forkable_kernel_host_wake_count();
+  const count = instance._microkernel_host_wake_count();
   if (count <= 0) {
     return;
   }
   for (let index = 0; index < count; index++) {
-    const ownerToken = instance._forkable_kernel_host_wake_token(index);
+    const ownerToken = instance._microkernel_host_wake_token(index);
     for (const [endpoint, waiters] of readWaiters) {
       if (endpoint.session !== session || endpoint.token !== ownerToken) {
         continue;
@@ -325,19 +325,19 @@ function drainHostWakes(session) {
         if (waiter.session.finished) {
           continue;
         }
-        if (waiter.session.instance._forkable_kernel_wake_reader(waiter.token) > 0) {
-          waiter.session.code = waiter.session.instance._forkable_kernel_resume();
+        if (waiter.session.instance._microkernel_wake_reader(waiter.token) > 0) {
+          waiter.session.code = waiter.session.instance._microkernel_resume();
         } else {
           waiters.push(waiter);
         }
       }
       if (waiters.length === 0) {
         readWaiters.delete(endpoint);
-        instance._forkable_kernel_unregister_host_reader(ownerToken);
+        instance._microkernel_unregister_host_reader(ownerToken);
       }
     }
   }
-  instance._forkable_kernel_host_wake_reset();
+  instance._microkernel_host_wake_reset();
 }
 
 // One host action for one session. The return value says whether the session
@@ -349,9 +349,9 @@ async function stepSession(session) {
   // moved bytes can also make the parent take another exec, and the status is
   // already a later one by the time the host looks at it.
   let pending = -1;
-  for (let slot = 0; slot < instance._forkable_kernel_exec_slot_count(); slot++) {
+  for (let slot = 0; slot < instance._microkernel_exec_slot_count(); slot++) {
     if (
-      instance._forkable_kernel_exec_slot_used(slot) &&
+      instance._microkernel_exec_slot_used(slot) &&
       !session.children.has(slot)
     ) {
       pending = slot;
@@ -365,7 +365,7 @@ async function stepSession(session) {
     // The calling process is parked in the exec state, but the rest of the
     // instance keeps running, so the host resumes it and the next request comes
     // from another process of the same pipeline.
-    session.code = instance._forkable_kernel_resume();
+    session.code = instance._microkernel_resume();
     return true;
   }
   const status = sessionStatus(session);
@@ -373,9 +373,9 @@ async function stepSession(session) {
     if (session.parent === null) {
       fail(`${session.path} asks the host for a relay with no parent instance`);
     }
-    const size = instance._forkable_kernel_write_size();
-    const address = instance._forkable_kernel_write_address();
-    const token = instance._forkable_kernel_write_token();
+    const size = instance._microkernel_write_size();
+    const address = instance._microkernel_write_address();
+    const token = instance._microkernel_write_token();
     const payload = instance.HEAPU8.slice(address, address + size);
     // A nested program holds an endpoint recorded when this host handed its
     // token out, which may point at an instance two levels up, so the bytes go
@@ -385,33 +385,33 @@ async function stepSession(session) {
       fail(`${session.path} writes a relay the host never handed out`);
     }
     const owner = endpoint.session.instance;
-    owner.HEAPU8.set(payload, owner._forkable_kernel_host_buffer());
-    const accepted = owner._forkable_kernel_host_write(endpoint.token, size);
+    owner.HEAPU8.set(payload, owner._microkernel_host_buffer());
+    const accepted = owner._microkernel_host_write(endpoint.token, size);
     if (accepted === 0) {
       // The pipe is full. The request parks on the relay wait queue, this
       // instance drains it, and the wake moves the writer back to the queue so
       // the next turn hands over the bytes that fit now.
-      instance._forkable_kernel_write_complete(0);
+      instance._microkernel_write_complete(0);
       // The resume turns the parked request into a blocked status, so the next
       // round goes through the wait queue instead of sending the same bytes
       // again on a stale request.
-      session.code = instance._forkable_kernel_resume();
-      owner._forkable_kernel_resume();
+      session.code = instance._microkernel_resume();
+      owner._microkernel_resume();
       if (
-        owner._forkable_kernel_pipe_space(endpoint.token) > 0 &&
-        instance._forkable_kernel_wake_writer(token) > 0
+        owner._microkernel_pipe_space(endpoint.token) > 0 &&
+        instance._microkernel_wake_writer(token) > 0
       ) {
-        session.code = instance._forkable_kernel_resume();
+        session.code = instance._microkernel_resume();
       }
       return true;
     }
-    instance._forkable_kernel_write_complete(accepted);
-    session.code = instance._forkable_kernel_resume();
+    instance._microkernel_write_complete(accepted);
+    session.code = instance._microkernel_resume();
     // The owner may be blocked on a local read of the pipe this write filled,
     // and the host call only queues that reader. Running the owner lets the
     // bytes move before the next round.
     if (endpoint.session !== session) {
-      endpoint.session.instance._forkable_kernel_resume();
+      endpoint.session.instance._microkernel_resume();
     }
     return true;
   }
@@ -419,81 +419,81 @@ async function stepSession(session) {
     if (session.parent === null) {
       fail(`${session.path} asks the host for a relay with no parent instance`);
     }
-    const size = instance._forkable_kernel_read_size();
-    const address = instance._forkable_kernel_read_address();
-    const token = instance._forkable_kernel_read_token();
+    const size = instance._microkernel_read_size();
+    const address = instance._microkernel_read_address();
+    const token = instance._microkernel_read_token();
     const endpoint = endpoints.get(token);
     if (!endpoint) {
       fail(`${session.path} reads a relay the host never handed out`);
     }
     const owner = endpoint.session.instance;
-    let accepted = owner._forkable_kernel_host_read(endpoint.token, size);
+    let accepted = owner._microkernel_host_read(endpoint.token, size);
     if (accepted < 0) {
       // An empty pipe with a live writer is not the end of the stream. The
       // request parks at the tail of the relay read queue, the owner is told to
       // record the token when the pipe turns readable, and this instance waits
       // for that record instead of asking the owner every round.
-      instance._forkable_kernel_read_complete(-1);
-      session.code = instance._forkable_kernel_resume();
-      owner._forkable_kernel_register_host_reader(endpoint.token);
+      instance._microkernel_read_complete(-1);
+      session.code = instance._microkernel_resume();
+      owner._microkernel_register_host_reader(endpoint.token);
       addReadWaiter(endpoint, session, token);
-      owner._forkable_kernel_resume();
+      owner._microkernel_resume();
       return true;
     }
     if (accepted > 0) {
-      const staging = owner._forkable_kernel_host_buffer();
+      const staging = owner._microkernel_host_buffer();
       const received = owner.HEAPU8.slice(staging, staging + accepted);
       instance.HEAPU8.set(received, address);
     }
-    instance._forkable_kernel_read_complete(accepted);
-    session.code = instance._forkable_kernel_resume();
+    instance._microkernel_read_complete(accepted);
+    session.code = instance._microkernel_resume();
     return true;
   }
   if (status === 8) {
     // The bytes live in the instance that opened the file. The owner does the
     // read at the offset this descriptor carries, and the answer ends the call.
-    const size = instance._forkable_kernel_read_size();
-    const address = instance._forkable_kernel_read_address();
-    const offset = instance._forkable_kernel_file_read_offset();
-    const token = instance._forkable_kernel_read_token();
+    const size = instance._microkernel_read_size();
+    const address = instance._microkernel_read_address();
+    const offset = instance._microkernel_file_read_offset();
+    const token = instance._microkernel_read_token();
     const endpoint = fileEndpoints.get(token);
     if (!endpoint) {
       fail(`${session.path} reads a file handle the host never handed out`);
     }
     const owner = endpoint.session.instance;
-    const count = owner._forkable_kernel_host_file_read(
+    const count = owner._microkernel_host_file_read(
       endpoint.token,
       offset,
       size,
     );
     if (count > 0) {
-      const staging = owner._forkable_kernel_host_buffer();
+      const staging = owner._microkernel_host_buffer();
       const received = owner.HEAPU8.slice(staging, staging + count);
       instance.HEAPU8.set(received, address);
     }
-    instance._forkable_kernel_file_read_complete(count);
-    session.code = instance._forkable_kernel_resume();
+    instance._microkernel_file_read_complete(count);
+    session.code = instance._microkernel_resume();
     return true;
   }
   if (status === 9) {
-    const size = instance._forkable_kernel_write_size();
-    const address = instance._forkable_kernel_write_address();
-    const offset = instance._forkable_kernel_file_write_offset();
-    const token = instance._forkable_kernel_write_token();
+    const size = instance._microkernel_write_size();
+    const address = instance._microkernel_write_address();
+    const offset = instance._microkernel_file_write_offset();
+    const token = instance._microkernel_write_token();
     const payload = instance.HEAPU8.slice(address, address + size);
     const endpoint = fileEndpoints.get(token);
     if (!endpoint) {
       fail(`${session.path} writes a file handle the host never handed out`);
     }
     const owner = endpoint.session.instance;
-    owner.HEAPU8.set(payload, owner._forkable_kernel_host_buffer());
-    const count = owner._forkable_kernel_host_file_write(
+    owner.HEAPU8.set(payload, owner._microkernel_host_buffer());
+    const count = owner._microkernel_host_file_write(
       endpoint.token,
       offset,
       size,
     );
-    instance._forkable_kernel_file_write_complete(count);
-    session.code = instance._forkable_kernel_resume();
+    instance._microkernel_file_write_complete(count);
+    session.code = instance._microkernel_resume();
     return true;
   }
   if (status === 10) {
@@ -501,40 +501,40 @@ async function stepSession(session) {
     // of ancestors, nearest first, and stops at the first table that has the
     // name. A name nobody has is created in the calling program, so it stays
     // private to that program and to the programs it starts.
-    const name = instance.UTF8ToString(instance._forkable_kernel_host_name());
-    const flags = instance._forkable_kernel_open_flags();
+    const name = instance.UTF8ToString(instance._microkernel_host_name());
+    const flags = instance._microkernel_open_flags();
     const found = findNameInChain(session, name);
     if (found !== null) {
       const handle = nextEndpointToken++;
       const endpoint = { session: found.session, token: found.slot };
       fileEndpoints.set(handle, endpoint);
-      found.session.instance._forkable_kernel_host_file_hold(found.slot, 1);
+      found.session.instance._microkernel_host_file_hold(found.slot, 1);
       session.files.push(endpoint);
-      instance._forkable_kernel_open_complete(
+      instance._microkernel_open_complete(
         handle,
-        found.session.instance._forkable_kernel_host_file_size(found.slot),
+        found.session.instance._microkernel_host_file_size(found.slot),
       );
     } else if ((flags & 3) !== 0) {
-      instance.HEAPU8.set(new TextEncoder().encode(`${name}\0`), instance._forkable_kernel_host_name());
-      const slot = instance._forkable_kernel_host_file_open(flags, 0);
-      instance._forkable_kernel_open_local_complete(slot);
+      instance.HEAPU8.set(new TextEncoder().encode(`${name}\0`), instance._microkernel_host_name());
+      const slot = instance._microkernel_host_file_open(flags, 0);
+      instance._microkernel_open_local_complete(slot);
     } else {
-      instance._forkable_kernel_open_complete(-1, 0);
+      instance._microkernel_open_complete(-1, 0);
     }
-    session.code = instance._forkable_kernel_resume();
+    session.code = instance._microkernel_resume();
     return true;
   }
   if (status === 11) {
     // unlink removes the name in the nearest table that has it, so the program
     // that created it drops it for every descendant.
-    const name = instance.UTF8ToString(instance._forkable_kernel_host_name());
+    const name = instance.UTF8ToString(instance._microkernel_host_name());
     const found = findNameInChain(session, name);
     const result =
       found === null
         ? -1
-        : found.session.instance._forkable_kernel_host_file_unlink();
-    instance._forkable_kernel_unlink_complete(result);
-    session.code = instance._forkable_kernel_resume();
+        : found.session.instance._microkernel_host_file_unlink();
+    instance._microkernel_unlink_complete(result);
+    session.code = instance._microkernel_resume();
     return true;
   }
   if (status === 7) {
@@ -548,16 +548,16 @@ async function stepSession(session) {
         continue;
       }
       const owner = endpoint.session.instance;
-      owner._forkable_kernel_resume();
+      owner._microkernel_resume();
       if (
-        owner._forkable_kernel_pipe_space(endpoint.token) > 0 &&
-        instance._forkable_kernel_wake_writer(token) > 0
+        owner._microkernel_pipe_space(endpoint.token) > 0 &&
+        instance._microkernel_wake_writer(token) > 0
       ) {
         woke = true;
       }
     }
     if (woke) {
-      session.code = instance._forkable_kernel_resume();
+      session.code = instance._microkernel_resume();
       return true;
     }
     return false;
@@ -567,7 +567,7 @@ async function stepSession(session) {
   }
   // The root frame may have finished while a relay step pumped this instance,
   // so the exit code is read from the process table instead of the last call.
-  session.code = instance._forkable_kernel_exit(1);
+  session.code = instance._microkernel_exit(1);
   completeSession(session);
   return true;
 }
@@ -615,7 +615,7 @@ if (rootCode === null) {
   fail('the shell script did not finish');
 }
 
-console.log(`exec slots peak ${scriptSession.instance._forkable_kernel_exec_slot_peak()}`);
+console.log(`exec slots peak ${scriptSession.instance._microkernel_exec_slot_peak()}`);
 // The relay counters live in the instance that parked the write, so they are
 // summed over the sessions the script started.
 let relayStalls = 0;
@@ -624,8 +624,8 @@ for (const session of sessions) {
   if (session.isShell) {
     continue;
   }
-  relayStalls += session.instance._forkable_kernel_relay_stalls();
-  relayWakes += session.instance._forkable_kernel_relay_wakes();
+  relayStalls += session.instance._microkernel_relay_stalls();
+  relayWakes += session.instance._microkernel_relay_wakes();
 }
 console.log(`relay waits ${relayStalls} wakes ${relayWakes}`);
 console.log(`fourth instance ${deepCode}`);

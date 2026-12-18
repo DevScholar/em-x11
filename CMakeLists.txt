@@ -50,8 +50,12 @@ if(BUILD_EXAMPLES)
   add_subdirectory(examples/xcalc)
   add_subdirectory(examples/xeyes)
   add_subdirectory(examples/glxgears)
+  add_subdirectory(examples/xor-probe)
   # twm wasm artifact needed by twm-session demo (no index.html — not a standalone demo).
   add_subdirectory(examples/twm)
+  # Protocol probe page artifact; not a demo, but it links the same
+  # archives and needs the default Host bundle the examples already use.
+  add_subdirectory(tools/probes/screen)
 endif()
 
 if(EM_X11_FORK_PASS)

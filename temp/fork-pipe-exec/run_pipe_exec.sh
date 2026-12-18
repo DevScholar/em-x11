@@ -40,9 +40,9 @@ build_module parent
 build_module child
 
 body=$(awk "/^define.*@prog_a[.]coro[(]/,/^}/" parent-transformed.ll)
-for request in forkable_kernel_pipe forkable_kernel_dup2 \
-               forkable_kernel_close forkable_kernel_request_read \
-               forkable_kernel_request_exec_path; do
+for request in microkernel_pipe microkernel_dup2 \
+               microkernel_close microkernel_request_read \
+               microkernel_request_exec_path; do
   case "$body" in
     *"@$request"*) : ;;
     *) echo "FAIL the kernel call $request is missing"; exit 1 ;;
@@ -60,17 +60,17 @@ echo "PASS the pipe descriptors were set up before the exec"
 
 child_body=$(awk "/^define.*@prog_b[.]coro[(]/,/^}/" child-transformed.ll)
 case "$child_body" in
-  *"@forkable_kernel_request_write"*) : ;;
+  *"@microkernel_request_write"*) : ;;
   *) echo "FAIL the write in the new program did not become a kernel request"; exit 1 ;;
 esac
 echo "PASS the new program writes through a kernel request"
 
 printf '{"type":"module"}\n' > package.json
 emcc parent-transformed.bc -o parent.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_exec_start,_em_x11_exec_status,_em_x11_exec_finish,_forkable_kernel_exec_path,_forkable_kernel_exec_argc,_forkable_kernel_exec_argv,_forkable_kernel_exec_envc,_forkable_kernel_exec_env,_forkable_kernel_exec_fd_count,_forkable_kernel_exec_fd,_forkable_kernel_exec_fd_mode,_forkable_kernel_exec_fd_token,_forkable_kernel_host_buffer,_forkable_kernel_host_write \
+  -sEXPORTED_FUNCTIONS=_em_x11_exec_start,_em_x11_exec_status,_em_x11_exec_finish,_microkernel_exec_path,_microkernel_exec_argc,_microkernel_exec_argv,_microkernel_exec_envc,_microkernel_exec_env,_microkernel_exec_fd_count,_microkernel_exec_fd,_microkernel_exec_fd_mode,_microkernel_exec_fd_token,_microkernel_host_buffer,_microkernel_host_write \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString
 emcc child-transformed.bc -o child.mjs --no-entry \
-  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_em_x11_child_status,_forkable_kernel_argument_block,_forkable_kernel_argument_capacity,_forkable_kernel_attach_relay,_forkable_kernel_write_size,_forkable_kernel_write_address,_forkable_kernel_write_token,_forkable_kernel_write_complete,_forkable_kernel_resume \
+  -sEXPORTED_FUNCTIONS=_em_x11_child_main,_em_x11_child_status,_microkernel_argument_block,_microkernel_argument_capacity,_microkernel_attach_relay,_microkernel_write_size,_microkernel_write_address,_microkernel_write_token,_microkernel_write_complete,_microkernel_resume \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8
 
 cp "$REPO_ROOT/temp/fork-pipe-exec/run.mjs" run.mjs

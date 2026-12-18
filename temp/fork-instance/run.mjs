@@ -21,16 +21,16 @@ if (status !== 2) {
   fail(`parent run status ${status} instead of 2`);
 }
 
-const path = parent.UTF8ToString(parent._forkable_kernel_exec_path());
+const path = parent.UTF8ToString(parent._microkernel_exec_path());
 const argumentVector = [];
-for (let index = 0; index < parent._forkable_kernel_exec_argc(); index++) {
+for (let index = 0; index < parent._microkernel_exec_argc(); index++) {
   argumentVector.push(
-    parent.UTF8ToString(parent._forkable_kernel_exec_argv(index)),
+    parent.UTF8ToString(parent._microkernel_exec_argv(index)),
   );
 }
 const environment = [];
-for (let index = 0; index < parent._forkable_kernel_exec_envc(); index++) {
-  environment.push(parent.UTF8ToString(parent._forkable_kernel_exec_env(index)));
+for (let index = 0; index < parent._microkernel_exec_envc(); index++) {
+  environment.push(parent.UTF8ToString(parent._microkernel_exec_env(index)));
 }
 
 const modules = new Map([['/bin/prog_b', () => import('./child.mjs')]]);
@@ -50,11 +50,11 @@ if (parent.HEAPU8.buffer === child.HEAPU8.buffer) {
 
 const block = [path, ...argumentVector, '', ...environment, '', ''].join('\0');
 const bytes = new TextEncoder().encode(block);
-const capacity = child._forkable_kernel_argument_capacity();
+const capacity = child._microkernel_argument_capacity();
 if (bytes.length > capacity) {
   fail(`the start block needs ${bytes.length} bytes, capacity is ${capacity}`);
 }
-child.HEAPU8.set(bytes, child._forkable_kernel_argument_block());
+child.HEAPU8.set(bytes, child._microkernel_argument_block());
 
 const childCode = child._em_x11_child_main(bytes.length);
 const parentCode = parent._em_x11_exec_finish(childCode);

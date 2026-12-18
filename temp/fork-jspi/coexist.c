@@ -6,16 +6,16 @@
 
 #include <emscripten.h>
 
-extern int forkable_fork(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_exit(int pid);
+extern int microkernel_fork(void);
+extern int microkernel_run(void *root);
+extern int microkernel_exit(int pid);
 extern void *process_main_coro(int initial) __asm__("process_main.coro");
 
 static int fork_counter = 0;
 
 int process_main(int initial) {
   fork_counter = initial;
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
     fork_counter += 1;
     return fork_counter;
@@ -27,8 +27,8 @@ int process_main(int initial) {
 // Parent and child exit codes packed as parent * 100 + child.
 int em_x11_fork_demo(void) {
   void *root = process_main_coro(10);
-  int parent = forkable_kernel_run(root);
-  int child = forkable_kernel_exit(2);
+  int parent = microkernel_run(root);
+  int child = microkernel_exit(2);
   return parent * 100 + child;
 }
 

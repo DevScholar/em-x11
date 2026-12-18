@@ -14,11 +14,11 @@
 #include <stddef.h>
 #include <sys/wait.h>
 
-extern int forkable_fork(void);
-extern int forkable_execve(void *(*entry)(int));
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
-extern int forkable_kernel_debug_execs(void);
+extern int microkernel_fork(void);
+extern int microkernel_execve(void *(*entry)(int));
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
+extern int microkernel_debug_execs(void);
 extern void forkable_suspend(void);
 extern void *prog_a_coro(int initial) __asm__("prog_a.coro");
 extern void *prog_b_coro(int initial) __asm__("prog_b.coro");
@@ -35,9 +35,9 @@ int prog_b(int initial) {
 
 int prog_a(int initial) {
   program_counter = 11;
-  int pid = forkable_fork();
+  int pid = microkernel_fork();
   if (pid == 0) {
-    forkable_execve(prog_b_coro);
+    microkernel_execve(prog_b_coro);
     return 99;
   }
   int status = -1;
@@ -47,5 +47,5 @@ int prog_a(int initial) {
 
 int em_x11_exec_demo(void) {
   void *root = prog_a_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }

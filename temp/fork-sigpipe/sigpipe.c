@@ -15,8 +15,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-extern void forkable_kernel_init(void);
-extern int forkable_kernel_run(void *root);
+extern void microkernel_init(void);
+extern int microkernel_run(void *root);
 extern void forkable_suspend(void);
 extern void *prog_sigpipe_coro(int initial) __asm__("prog_sigpipe.coro");
 
@@ -69,7 +69,7 @@ int prog_sigpipe(int initial) {
 }
 
 int em_x11_sigpipe_start(void) {
-  forkable_kernel_init();
+  microkernel_init();
   void *root = prog_sigpipe_coro(0);
-  return forkable_kernel_run(root);
+  return microkernel_run(root);
 }
