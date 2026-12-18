@@ -6,6 +6,14 @@ typedef void (*ResumeFunction)(void *);
 
 extern void *toy_leaf_coro(int seed) __asm__("toy_leaf.coro");
 
+// The frame layout is implementation defined and moved between LLVM versions,
+// so the probe looks for the spilled local instead of naming its offset. While
+// the frame is parked, that word holds the value the function computed before
+// the suspend, which is the seed plus one.
+int frame_copy_spill_offset;
+
+int read_frame_copy_spill_offset(void) { return frame_copy_spill_offset; }
+
 int run_frame_copy(int seed) {
   void *parent = toy_leaf_coro(seed);
 
@@ -21,10 +29,17 @@ int run_frame_copy(int seed) {
   // The promise sits at offset 8, done at offset 8 and result at offset 12.
   int parent_result = *(int *)((unsigned char *)parent + 12);
 
-  // The spilled local sits at offset 28 in the frame this pass builds, after
-  // the resume slot, the destroy slot, the 16 byte promise and the index. The
-  // layout is implementation defined, so this offset is specific to the toy.
-  *(int *)(clone + 28) = 100;
+  frame_copy_spill_offset = -1;
+  for (int offset = 16; offset <= 40; offset += 4) {
+    if (*(int *)((const unsigned char *)parent + offset) == seed + 1) {
+      frame_copy_spill_offset = offset;
+      break;
+    }
+  }
+  if (frame_copy_spill_offset < 0) {
+    return -1;
+  }
+  *(int *)(clone + frame_copy_spill_offset) = 100;
   ResumeFunction clone_resume = *(ResumeFunction *)clone;
   clone_resume(clone);
   int clone_result = *(int *)(clone + 12);

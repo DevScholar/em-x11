@@ -4,9 +4,9 @@
 #
 # The pass rewrites pipe2 and the SIGPIPE form of signal into kernel calls. The
 # nonblocking pair is read empty, which returns minus one. A child that writes
-# into a pipe with no reader is ended with 141 by the default action, and a
+# into a pipe with no reader is ended with 13 by the default action, and a
 # child that ignores SIGPIPE gets minus one from the same write. The parent
-# returns 1 * 100000 + 2 * 10000 + 141 * 100 + 7 = 134107.
+# returns 1 * 100000 + 2 * 10000 + 13 * 100 + 7 = 121307.
 
 set -euo pipefail
 
@@ -60,7 +60,7 @@ EOF
 output=$("$NODE" run.mjs)
 echo "$output"
 case "$output" in
-  *"sigpipe parent 134107"*) : ;;
-  *) echo "FAIL expected sigpipe parent 134107"; exit 1 ;;
+  *"sigpipe parent 121307"*) : ;;
+  *) echo "FAIL expected sigpipe parent 121307"; exit 1 ;;
 esac
 echo "PASS the default action ended one writer and the ignored signal spared the other"

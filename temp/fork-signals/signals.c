@@ -1,17 +1,18 @@
 // kill, raise and a signal handler across fork.
 //
 // The parent creates three pipes and one child per pipe. The first child blocks
-// on a read and the parent sends SIGTERM, so the default action ends it with
-// 143. The second child ignores SIGTERM and raises it itself, then reads one
-// byte and exits 3. The third child installs a handler for SIGUSR1 and blocks
-// on a read. The parent sends SIGUSR1, the handler runs and the read returns
-// minus one, so the child exits 41. Before it returns the third child sends
-// SIGUSR2 to the parent, whose own handler runs while it waits for the child
-// and makes the wait return minus one once.
+// on a read and the parent sends SIGTERM, so the default action ends it and the
+// wait status carries 15 in the low byte. The second child ignores SIGTERM and
+// raises it itself, then reads one byte and exits 3. The third child installs a
+// handler for SIGUSR1 and blocks on a read. The parent sends SIGUSR1, the
+// handler runs and the read returns minus one, so the child exits 41. Before it
+// returns the third child sends SIGUSR2 to the parent, whose own handler runs
+// while it waits for the child and makes the wait return minus one once.
 //
-// The result packs one parent handler hit, the three child exit codes and the
-// parent handler count, which is 1 * 1000000 + 143 * 10000 + 3 * 100 + 43 =
-// 2430343. The third child adds two for the EINTR errno.
+// The result packs one parent handler hit, the signal that ended the first
+// child, the second child code and the third child code, which is
+// 1 * 1000000 + 15 * 10000 + 3 * 100 + 43 = 1150343. The third child adds two
+// for the EINTR errno.
 
 #include <errno.h>
 #include <signal.h>
@@ -88,7 +89,10 @@ int prog_signals(int initial) {
   kill(default_child, SIGTERM);
   int default_status = 0;
   if (waitpid(default_child, &default_status, 0) == default_child) {
-    terminated = (default_status >> 8) & 0xff;
+    // A child that dies from a signal carries the number in the low byte, which
+    // is what WTERMSIG reads. The high byte form is the shell convention of 128
+    // plus the number and it belongs to the shell, not to the wait status.
+    terminated = WTERMSIG(default_status);
   }
 
   kill(ignore_child, SIGTERM);

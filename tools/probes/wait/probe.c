@@ -31,7 +31,18 @@ static int probe_take(void) {
 }
 
 EMSCRIPTEN_KEEPALIVE
-void probe_push_event(void) { g_pending++; }
+void probe_push_event(void) {
+  g_pending++;
+  /* Same call the library makes from em_x11_event_queue_push. Without it
+   * a suspended wait only notices this event when its interval ends. */
+  em_x11_wait_wake();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int probe_wake_count(void) { return (int)em_x11_wait_wake_count(); }
+
+EMSCRIPTEN_KEEPALIVE
+int probe_wake_merged(void) { return (int)em_x11_wait_merged_count(); }
 
 EMSCRIPTEN_KEEPALIVE
 int probe_consumed(void) { return g_consumed; }
@@ -88,6 +99,21 @@ void probe_eval_leave(void) { em_x11_loop_leave(); }
 
 EMSCRIPTEN_KEEPALIVE
 int probe_evaluating(void) { return em_x11_loop_is_evaluating() ? 1 : 0; }
+
+/* Wait for the interpreter to be free. The gate is the one a queued
+ * evaluation uses: no evaluation frame, and no blocking frame either.
+ * The wait itself pushes no frame, because the owner pops its frame from
+ * another JS stack. */
+static int probe_no_eval(void* context) {
+  (void)context;
+  return !em_x11_loop_is_evaluating() && !em_x11_loop_is_blocking();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int probe_wait_for_eval_release(int timeout_ms) {
+  EmX11WaitSpec spec = {probe_no_eval, 0, timeout_ms, 0};
+  return (int)em_x11_wait_unframed(&spec);
+}
 
 int main(void) { return 0; }
 

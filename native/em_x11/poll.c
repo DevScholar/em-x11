@@ -23,7 +23,22 @@
  *     the fallback consumes 1 byte via a non-blocking read — that byte
  *     is stashed in a per-fd pushback buffer and returned to the real
  *     reader via __wrap_read() (see bottom of file), preserving the
- *     Linux poll() observer contract.
+ *     Linux poll() observer contract.  A stashed byte also answers the
+ *     next readiness check on its own, because the queue it came from
+ *     can report empty while the byte is still unread.
+ *
+ *   - __wrap_close() drops the pushback byte and the Display fd entry
+ *     before the descriptor is released, so a reused fd number starts
+ *     clean and a closed peer reaches EOF on the first read.
+ *
+ *   - __wrap_dup2() drops the same state for the destination number,
+ *     because dup2 silently closes the descriptor that held it.
+ *
+ *   - A link without --wrap=read cannot hand the probed byte back. Such
+ *     a build states -DEM_X11_POLL_ALLOW_BYTE_LOSS and the fallback then
+ *     drops the byte on purpose, counting it and the probe time. A side
+ *     module is the build shape that needs this, because wasm-ld cannot
+ *     wrap a symbol it imports.
  *
  *   - POLLNVAL is set when fcntl(F_GETFL) returns -1 (EBADF).
  *   - POLLHUP is set when a non-blocking read returns EOF (peer closed).
@@ -95,12 +110,80 @@
  * to work.  Without it, __wrap_read is dead code and the consumed byte
  * is silently lost (the pre-existing limitation).  Consumers that only
  * use Display fds (which go through the non-destructive ring-buffer
- * path) don't need the wrap. */
+ * path) don't need the wrap.
+ *
+ * A build that cannot carry the wrap, which in this tree means a side
+ * module, has to say so at compile time with
+ * -DEM_X11_POLL_ALLOW_BYTE_LOSS.  The fallback then leaves the pushback
+ * slot alone, because nothing would ever drain it, and records every
+ * dropped byte together with the time the probe spent.  The loss is a
+ * known property of the build instead of missing input found later, and
+ * the counters below make it visible to the host.  A side module that
+ * omits the definition does not compile.
+ *
+ * The slot is keyed by fd number, so a descriptor that is closed with a
+ * probed byte still pending would hand that byte to the next descriptor
+ * that lands on the same number.  __wrap_close drops the slot and the
+ * Display fd entry before the descriptor is released, so a reused number
+ * starts empty.  It needs -Wl,--wrap=close on the same link line.
+ * __wrap_dup2 does the same for the destination number, which dup2
+ * replaces without a separate close call. */
+
+#if defined(__wasm__) && defined(EM_X11_SIDE_MODULE) && \
+    !defined(EM_X11_POLL_ALLOW_BYTE_LOSS)
+#error "side module poll.c drops a probed byte; define EM_X11_POLL_ALLOW_BYTE_LOSS"
+#endif
 
 #define PEEKBUF_SIZE FD_SETSIZE
 
 static char g_peek_byte[PEEKBUF_SIZE];
 static int g_peek_valid[PEEKBUF_SIZE];
+
+/* ---- loss accounting for a link without the read wrapper --------------
+ *
+ * A build that defined EM_X11_POLL_ALLOW_BYTE_LOSS has no __wrap_read, so
+ * the byte the readiness fallback consumed cannot come back.  It is
+ * dropped, and these counters make that deliberate and measurable: the
+ * byte count, the total probe time, and the worst single probe.  The time
+ * starts before the fallback read and ends after the fd flags are
+ * restored, which is the work the caller pays for a readiness answer. */
+
+#ifdef EM_X11_POLL_ALLOW_BYTE_LOSS
+static unsigned long g_poll_loss_bytes;
+static double g_poll_loss_micros;
+static double g_poll_loss_max_micros;
+
+static void em_x11_poll_note_loss(double started_ms) {
+  double micros = (em_x11_wait_now_ms() - started_ms) * 1000.0;
+  if (micros < 0.0)
+    micros = 0.0;
+  g_poll_loss_bytes++;
+  g_poll_loss_micros += micros;
+  if (micros > g_poll_loss_max_micros)
+    g_poll_loss_max_micros = micros;
+}
+
+EMSCRIPTEN_KEEPALIVE
+unsigned int em_x11_poll_loss_bytes(void) {
+  return (unsigned int)g_poll_loss_bytes;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double em_x11_poll_loss_micros(void) { return g_poll_loss_micros; }
+
+EMSCRIPTEN_KEEPALIVE
+double em_x11_poll_loss_max_micros(void) { return g_poll_loss_max_micros; }
+
+/* A host that logs the counters per request starts each request from zero
+ * instead of subtracting an earlier sample, which underflows when the
+ * counter wraps and drifts when two readers sample at different times. */
+EMSCRIPTEN_KEEPALIVE
+void em_x11_poll_loss_reset(void) {
+  g_poll_loss_bytes = 0;
+  g_poll_loss_micros = 0.0;
+  g_poll_loss_max_micros = 0.0;
+}
+#endif
 
 /* ---- Display fd registry ----------------------------------------------
  *
@@ -158,18 +241,27 @@ static int fd_is_readable(int fd) {
   if (flags == -1)
     return -1;
 
+  /* A byte taken by an earlier probe is still unread, so the fd is
+   * readable no matter what the platform says about the queue. */
+  if (fd >= 0 && fd < PEEKBUF_SIZE && g_peek_valid[fd])
+    return 1;
+
   /* Non-destructive check: how many bytes are waiting? */
   int nbytes = 0;
   if (ioctl(fd, FIONREAD, &nbytes) == 0)
     return nbytes > 0 ? 1 : 0;
 
   /* FIONREAD failed — fall back to non-blocking peek read.
-   * Save the consumed byte in the pushback buffer so the real
-   * reader retrieves it via __wrap_read(). */
+   * With a read wrapper the consumed byte goes to the pushback buffer
+   * and the real reader retrieves it via __wrap_read().  A build that
+   * accepts the loss instead records the drop and the probe time. */
   int saved_flags = flags;
   if (!(flags & O_NONBLOCK))
     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
+#ifdef EM_X11_POLL_ALLOW_BYTE_LOSS
+  double started_ms = em_x11_wait_now_ms();
+#endif
   char c;
   ssize_t n = read(fd, &c, 1);
 
@@ -178,10 +270,14 @@ static int fd_is_readable(int fd) {
     fcntl(fd, F_SETFL, saved_flags);
 
   if (n > 0) {
+#ifdef EM_X11_POLL_ALLOW_BYTE_LOSS
+    em_x11_poll_note_loss(started_ms);
+#else
     if (fd >= 0 && fd < PEEKBUF_SIZE && !g_peek_valid[fd]) {
       g_peek_byte[fd] = c;
       g_peek_valid[fd] = 1;
     }
+#endif
     return 1;
   }
   if (n == 0)
@@ -254,18 +350,25 @@ static int poll_check(struct pollfd* fds, nfds_t nfds) {
           if (flags != -1) {
             if (!(flags & O_NONBLOCK))
               fcntl(fds[i].fd, F_SETFL, flags | O_NONBLOCK);
+#ifdef EM_X11_POLL_ALLOW_BYTE_LOSS
+            double started_ms = em_x11_wait_now_ms();
+#endif
             char c;
             ssize_t n = read(fds[i].fd, &c, 1);
             if (n == 0) {
               fds[i].revents |= (POLLIN | POLLHUP);
               ready++;
             } else if (n > 0) {
+#ifdef EM_X11_POLL_ALLOW_BYTE_LOSS
+              em_x11_poll_note_loss(started_ms);
+#else
               /* Stash the consumed byte. */
               int efd = fds[i].fd;
               if (efd >= 0 && efd < PEEKBUF_SIZE && !g_peek_valid[efd]) {
                 g_peek_byte[efd] = c;
                 g_peek_valid[efd] = 1;
               }
+#endif
               fds[i].revents |= POLLIN;
               ready++;
             }
@@ -334,6 +437,14 @@ int em_x11_is_blocking_in_poll(void) {
 
 EMSCRIPTEN_KEEPALIVE
 void em_x11_poll_set_yield_fn(void (*fn)(int)) { em_x11_wait_set_yield(fn); }
+
+/* A host that installs a suspension in the global wake table can end it
+ * from em_x11_wait_wake(). Declaring that here lets an endless wait back
+ * off instead of waking every 5 ms. */
+EMSCRIPTEN_KEEPALIVE
+void em_x11_poll_set_host_wakeable(int wakeable) {
+  em_x11_wait_set_host_wakeable(wakeable != 0);
+}
 
 /* ---- poll() -----------------------------------------------------------
  *
@@ -556,6 +667,8 @@ int pselect(int nfds,
 #else
 
 extern ssize_t __real_read(int fd, void* buf, size_t count);
+extern int __real_close(int fd);
+extern int __real_dup2(int old_fd, int new_fd);
 
 ssize_t __wrap_read(int fd, void* buf, size_t count) {
   if (fd >= 0 && fd < PEEKBUF_SIZE && g_peek_valid[fd] && count > 0) {
@@ -569,6 +682,54 @@ ssize_t __wrap_read(int fd, void* buf, size_t count) {
     return 1;
   }
   return __real_read(fd, buf, count);
+}
+
+/* ---- __wrap_close: drop a pending pushback byte and the Display entry ----
+ *
+ * The pushback slot and the Display fd registry are indexed by fd number.
+ * A descriptor closed with a probed byte still pending would hand that
+ * byte to whichever fd is opened next under the same number, and the
+ * reader would take a byte from the dead stream before it could see EOF.
+ * The registry entry would make poll() read the dead Display's ring
+ * buffer for an unrelated fd.  Clearing both first makes a reused number
+ * start clean.
+ *
+ * Link with -Wl,--wrap=close to activate.  Without the wrap this function
+ * is removed by --gc-sections and a reused number can inherit the stale
+ * state. */
+
+int __wrap_close(int fd) {
+  if (fd >= 0 && fd < PEEKBUF_SIZE) {
+    g_peek_valid[fd] = 0;
+    em_x11_poll_unregister_display_fd(fd);
+  }
+  return __real_close(fd);
+}
+
+/* ---- __wrap_dup2: clear the state the destination number replaces -------
+ *
+ * dup2(oldfd, newfd) closes the descriptor that newfd referred to, without
+ * going through close().  The pushback slot and the Display registry are
+ * keyed by fd number, so the state of that dead descriptor would otherwise
+ * stay attached to newfd: a reader would take a byte from the old stream
+ * before it could see the new one's data or EOF, and poll would answer
+ * from a Display that no longer owns the number.
+ *
+ * The source slot is left alone.  It still belongs to oldfd, and copying
+ * it to newfd would deliver the same probed byte twice, once per fd.
+ *
+ * Link with -Wl,--wrap=dup2 to activate.  Without the wrap this function
+ * is removed by --gc-sections and a replaced destination keeps the stale
+ * state. */
+
+int __wrap_dup2(int old_fd, int new_fd) {
+  int result = __real_dup2(old_fd, new_fd);
+  if (result >= 0 && new_fd != old_fd && new_fd >= 0 &&
+      new_fd < PEEKBUF_SIZE) {
+    g_peek_valid[new_fd] = 0;
+    em_x11_poll_unregister_display_fd(new_fd);
+  }
+  return result;
 }
 
 #endif

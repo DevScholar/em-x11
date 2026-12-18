@@ -71,6 +71,9 @@ export interface TkEvalBindings {
   c_refusal(): Promise<string>;
   c_eval_queue?(code: string): Promise<number>;
   c_pending_run?(): Promise<number>;
+  /** Suspends until the evaluation that owns the interpreter returns.
+   *  Resolves 1 when the interpreter is free, 0 on the deadline. */
+  c_pending_wait?(timeoutMs: number): Promise<number>;
   c_pending_state?(): number;
   c_pending_rc?(): number;
   c_pending_result?(): string;
@@ -159,7 +162,11 @@ export function makeEval(bindings: TkEvalBindings): EvalAPI {
 
     /* The owning evaluation still holds the interpreter. Retry on the
      * caller's own stack: the held script may open a dialog, which needs
-     * a stack that JSPI can suspend, and the rAF tick is not one. */
+     * a stack that JSPI can suspend, and the rAF tick is not one.
+     *
+     * The usual path suspends in the wait core, which the owner wakes on
+     * the turn it leaves the evaluation frame. A binding without that
+     * entry falls back to the poll delay. */
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
       const status = await bindings.c_pending_run();
@@ -172,7 +179,13 @@ export function makeEval(bindings: TkEvalBindings): EvalAPI {
           throw new TclError(pendingResult || 'queued evaluation failed');
         return pendingResult;
       }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) break;
+      if (bindings.c_pending_wait) {
+        await bindings.c_pending_wait(remaining);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+      }
     }
     throw new TclError(
       `queued evaluation did not get the interpreter within ${timeoutMs}ms`,

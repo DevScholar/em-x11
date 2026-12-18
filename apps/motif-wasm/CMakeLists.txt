@@ -220,7 +220,75 @@ add_custom_command(
 
 add_custom_target(em_x11_static_build DEPENDS "${EM_X11_SRC_ABSOLUTE}/build/artifacts/.stamp")
 
+# --- UIL compiler availability ---
+#
+# scripts/fetch-motif.sh downloads the GitHub archive of the fork tag, which is
+# a git snapshot. It holds no generated file, so the uil sources it needs are
+# absent. bison produces tools/wml/Uil.c, Uil.h and the UilLexPars.c/h
+# symlinks from tools/wml/Uil.y, wml produces the fifteen UilSym*, UilConst,
+# UilTokName, UilKeyTab and UilUrmClas headers from tools/wml/motif.wml, and
+# mkcatdefs plus gencat produce clients/uil/UilMsgCatI.h. Nothing in this
+# tree generates them, and targeting the missing header alone changes nothing
+# because the yyparse body is generated too.
+#
+# The option is OFF by default, so a plain build skips the uil target and the
+# periodic UID step instead of stopping on a missing header. libXm and the
+# widget gallery do not touch uil and keep building. Turn the option on after
+# the generated files exist, see README.md, section "Building the uil
+# compiler", which also lists the exact recovery commands.
+
+option(EM_X11_MOTIF_UIL
+    "Build the wasm uil UID compiler and the periodic demo (needs generated Motif sources)"
+    OFF)
+
+set(MOTIF_UIL_SOURCE_DIR "${CMAKE_SOURCE_DIR}/ignored-area/motif-full")
+
+set(MOTIF_UIL_GENERATED_FILES "")
+foreach(_wml_header
+        UilSymGen UilConst UilTokName UilKeyTab UilUrmClas UilSymArTa
+        UilSymArTy UilSymChCl UilSymChTa UilSymCSet UilSymCtl UilSymEnum
+        UilSymNam UilSymRArg UilSymReas)
+    list(APPEND MOTIF_UIL_GENERATED_FILES
+        "${MOTIF_UIL_SOURCE_DIR}/tools/wml/${_wml_header}.h")
+endforeach()
+
+# UilLexPars.h is a symlink to the bison header, and upstream creates it in
+# both clients/uil and tools/wml. Either location satisfies the include path.
+if(EXISTS "${MOTIF_UIL_SOURCE_DIR}/clients/uil/UilLexPars.h")
+    list(APPEND MOTIF_UIL_GENERATED_FILES
+        "${MOTIF_UIL_SOURCE_DIR}/clients/uil/UilLexPars.h")
+else()
+    list(APPEND MOTIF_UIL_GENERATED_FILES
+        "${MOTIF_UIL_SOURCE_DIR}/tools/wml/UilLexPars.h")
+endif()
+
+list(APPEND MOTIF_UIL_GENERATED_FILES
+    "${MOTIF_UIL_SOURCE_DIR}/clients/uil/UilMsgCatI.h")
+
+set(MOTIF_UIL_MISSING "")
+foreach(_generated_file IN LISTS MOTIF_UIL_GENERATED_FILES)
+    if(NOT EXISTS "${_generated_file}")
+        file(RELATIVE_PATH _generated_relative
+            "${CMAKE_SOURCE_DIR}" "${_generated_file}")
+        string(APPEND MOTIF_UIL_MISSING "  ${_generated_relative}\n")
+    endif()
+endforeach()
+
+if(EM_X11_MOTIF_UIL AND MOTIF_UIL_MISSING)
+    message(FATAL_ERROR
+        "EM_X11_MOTIF_UIL=ON but the generated uil sources are missing:\n"
+        "${MOTIF_UIL_MISSING}"
+        "Generate them from the Motif source once, see apps/motif-wasm/README.md "
+        "section \"Building the uil compiler\", or configure with "
+        "-DEM_X11_MOTIF_UIL=OFF to skip uil and the periodic demo.")
+endif()
+
 # --- UIL compiler (wasm, runs via Node.js) ---
+#
+# Everything below builds only with EM_X11_MOTIF_UIL=ON. The body is left at
+# column zero so the guard stays a two line change.
+if(EM_X11_MOTIF_UIL)
+
 # Building uil as wasm ensures sizeof(long)=4, matching the wasm MRM reader.
 # The wasm uil produces UID files that are byte-identical to what the reader expects,
 # eliminating all 64-bit/32-bit binary format mismatches.
@@ -296,6 +364,16 @@ add_custom_command(
 
 add_custom_target(generate_periodic_uid DEPENDS "${PERIODIC_UID}")
 
+else()
+
+message(STATUS
+    "motif-wasm: EM_X11_MOTIF_UIL=OFF, skipping the uil compiler and the "
+    "periodic UID step. libXm and the widget gallery still build. "
+    "See README.md, section Building the uil compiler, for the recovery "
+    "command that turns uil back on.")
+
+endif()
+
 # --- Periodic table demo ---
 
 option(BUILD_EXAMPLES "Build example applications" ON)
@@ -361,6 +439,10 @@ if(BUILD_EXAMPLES)
     )
 
     # --- Periodic wasm artifact (spawned by periodic demo) ---
+    # The demo preloads a UID that only uil produces, so the target follows
+    # EM_X11_MOTIF_UIL and is skipped with it.
+
+    if(EM_X11_MOTIF_UIL)
 
     add_executable(periodic
         "${CMAKE_SOURCE_DIR}/examples/periodic/periodic.c"
@@ -394,6 +476,8 @@ if(BUILD_EXAMPLES)
         "SHELL:-s USE_LIBPNG=1"
         "SHELL:-s STACK_SIZE=524288"
     )
+
+    endif()
 
     # --- Widget gallery demo (self-contained, no MRM) ---
 

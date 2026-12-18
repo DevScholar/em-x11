@@ -12,6 +12,8 @@ the window shows.
 """
 
 import json
+import os
+import ctypes
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -21,6 +23,40 @@ HEARTBEAT_MS = 100
 DIALOG_WATCH_MS = 100
 
 state = {"heartbeat": 0, "status": "idle", "buttons": {}, "dialog": None}
+
+
+class PollFd(ctypes.Structure):
+    _fields_ = [
+        ("fd", ctypes.c_int),
+        ("events", ctypes.c_short),
+        ("revents", ctypes.c_short),
+    ]
+
+
+def seed_byte_loss(count=4):
+    """Give the page counters to show before a dialog opens.
+
+    The side module links no read wrapper, so poll()'s readiness
+    fallback drops the byte it consumed and the library counts it.
+    MEMFS files answer FIONREAD with ENOTTY, which is the fallback path,
+    so a poll over one of them records a drop without touching Tk. The
+    number is published in the page, not asserted here.
+    """
+    poll_fn = ctypes.CDLL("/usr/lib/libem_x11_libc_override.so").__wrap_poll
+    poll_fn.argtypes = [ctypes.POINTER(PollFd), ctypes.c_ulong, ctypes.c_int]
+    poll_fn.restype = ctypes.c_int
+    for index in range(count):
+        path = f"/tmp/em-x11-loss-{index}"
+        with open(path, "wb") as handle:
+            handle.write(b"abcd")
+        descriptor = os.open(path, os.O_RDONLY)
+        entry = PollFd(descriptor, 1, 0)  # POLLIN
+        poll_fn(ctypes.byref(entry), 1, 0)
+        os.close(descriptor)
+    return count
+
+
+seed_byte_loss()
 
 
 def publish():

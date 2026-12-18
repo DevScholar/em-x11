@@ -163,6 +163,38 @@ export async function runTkSuite(options = {}) {
     record('plain eval runs', rc === 0 && text === '42', `rc=${rc} result=${text}`);
   }
 
+  /* ---- a pipe channel keeps every byte the readiness probe consumes --- */
+  /* Tcl waits in select() for the channel, the probe reads one byte to
+   * answer because an Emscripten pipe rejects FIONREAD, and the handler
+   * then reads the channel. A probe whose byte is returned by the read
+   * wrap yields all five; one that drops it yields four. */
+  {
+    const code = [
+      'lassign [chan pipe] reader writer',
+      'fconfigure $reader -blocking 0',
+      'fconfigure $writer -buffering none',
+      'set ::probe_pipe_text ""',
+      'set ::probe_pipe_done 0',
+      'fileevent $reader readable [list apply {{chan} {',
+      '  append ::probe_pipe_text [read $chan]',
+      '  if {[string length $::probe_pipe_text] >= 5} { set ::probe_pipe_done 1 }',
+      '}} $reader]',
+      'after 40 [list apply {{chan} {',
+      '  puts -nonewline $chan "hello"',
+      '  flush $chan',
+      '}} $writer]',
+      'after 2000 {set ::probe_pipe_done 1}',
+      'vwait ::probe_pipe_done',
+      'fileevent $reader readable {}',
+      'close $reader',
+      'close $writer',
+      'set ::probe_pipe_text',
+    ].join('\n');
+    const { rc, text } = await evaluate(code, 'pipe channel read', 8000);
+    record('a pipe channel read keeps every probed byte',
+      rc === 0 && text === 'hello', `rc=${rc} result=${JSON.stringify(text)}`);
+  }
+
   /* ---- nested loop driven by a timer --------------------------------- */
   {
     const code = [
@@ -500,6 +532,7 @@ export async function runTkSuite(options = {}) {
   const pendingState = Module.cwrap('tcldide_pending_state', 'number', []);
   const pendingRc = Module.cwrap('tcldide_pending_rc', 'number', []);
   const pendingResult = Module.cwrap('tcldide_pending_result', 'string', []);
+  const pendingWait = Module.cwrap('tcldide_pending_wait', 'number', ['number'], { async: true });
 
   {
     record('the owner lock is free before any evaluation',
@@ -564,6 +597,8 @@ export async function runTkSuite(options = {}) {
       record('the refused entry leaves the suspended interpreter alone', false, 'no dialog to wait on');
       record('a second evaluation is held while the dialog waits', false, 'no dialog to wait on');
       record('a second held script is refused until the first runs', false, 'no dialog to wait on');
+      record('a queued evaluation stays suspended while the interpreter is held', false, 'no dialog to wait on');
+      record('the eval release wakes the queued evaluation', false, 'no dialog to wait on');
       record('the held evaluation runs once the dialog closes', false, 'no dialog to wait on');
       record('tk_messageBox returns the clicked button under the owner lock', false, 'no dialog to wait on');
       record('the owner lock is released when the dialog closes', false, 'no dialog to wait on');
@@ -605,6 +640,20 @@ export async function runTkSuite(options = {}) {
         queueFullRc === 102 && pendingState() === 1,
         `rc=${queueFullRc} state=${pendingState()}`);
 
+      /* A queued evaluation can sleep on the release instead of polling
+       * for it. It must stay suspended while the dialog owns the
+       * interpreter and come back on the turn the owner returns. */
+      let releaseSeen = false;
+      const releaseWaitStart = performance.now();
+      const releaseWait = pendingWait(6000).then((status) => {
+        releaseSeen = true;
+        return { status, at: performance.now() };
+      });
+      await sleep(80);
+      record('a queued evaluation stays suspended while the interpreter is held',
+        !releaseSeen && pendingState() === 1,
+        `released=${releaseSeen} state=${pendingState()}`);
+
       clickAt(geometry);
       try {
         const outcome = await withTimeout(running, 6000, 'lock dialog');
@@ -614,6 +663,18 @@ export async function runTkSuite(options = {}) {
       } catch (error) {
         record('tk_messageBox returns the clicked button under the owner lock', false,
           String(error));
+      }
+
+      let release = null;
+      try {
+        release = await withTimeout(releaseWait, 6000, 'eval release wait');
+      } catch (error) {
+        record('the eval release wakes the queued evaluation', false, String(error));
+      }
+      if (release) {
+        record('the eval release wakes the queued evaluation',
+          release.status === 1 && release.at - releaseWaitStart < 3000,
+          `status=${release.status} afterStart=${(release.at - releaseWaitStart).toFixed(1)}ms`);
       }
 
       /* The held script runs only after the owner returns, on this stack,

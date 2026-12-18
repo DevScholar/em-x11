@@ -195,6 +195,23 @@ if(EM_X11_BUILD_SIDE_MODULE)
                     -fPIC
         )
 
+        # The wait core's event-driven sleep is an async JS import, which a
+        # side module cannot add: the host that mounts the module owns the
+        # import table, and an unknown async import fails at instantiation.
+        # Such a build keeps emscripten_sleep. Its wake call still compiles
+        # and runs, as a synchronous EM_JS that resolves the resolvers a
+        # host sleep registers in globalThis.emX11WakeWaiters. A host that
+        # does not register there keeps the plain interval.
+        #
+        # A side module also cannot link --wrap=read, so poll.c's readiness
+        # fallback cannot return the byte it consumes. The explicit loss
+        # switch states that this build accepts the drop and keeps counters
+        # for it, instead of leaving the loss silent.
+        target_compile_definitions(${target} PRIVATE
+            EM_X11_SIDE_MODULE=1
+            EM_X11_POLL_ALLOW_BYTE_LOSS=1
+        )
+
         target_link_options(${target}
             PRIVATE
                 "SHELL:-s SIDE_MODULE=1"

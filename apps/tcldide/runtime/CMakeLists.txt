@@ -5,9 +5,10 @@
 #
 # The C source (tcldide-runtime.c) uses #ifdef WITH_TK to gate all
 # Tk-specific code. The base target does NOT define WITH_TK and links
-# only libtcl8.6.a + tcl-poll.c (a minimal poll/select override with
-# zero em-x11 dependencies). The Tk target defines WITH_TK, links the
-# full em-x11 port, and produces the same artifact shape as before.
+# libtcl8.6.a + tcl-poll.c + wait_core.c, so the Tcl-only poll delegates
+# its blocking wait to the same core the Tk build uses. The Tk target
+# defines WITH_TK, links the full em-x11 port, and produces the same
+# artifact shape as before.
 
 set(TCLDIDE_DIR "${CMAKE_SOURCE_DIR}/jsbuild")
 set(TCL_ARCHIVE "${TCLDIDE_DIR}/lib/libtcl8.6.a")
@@ -39,11 +40,13 @@ endif()
 add_executable(tcldide-runtime-base
     tcldide-runtime.c
     tcl-poll.c
+    "${EM_X11_DIR}/native/em_x11/wait_core.c"
     "${CMAKE_SOURCE_DIR}/opt/tcldide.c"
 )
 
 target_include_directories(tcldide-runtime-base PRIVATE
     "${TCLDIDE_DIR}/include"
+    "${EM_X11_DIR}/native/em_x11"
 )
 
 target_link_libraries(tcldide-runtime-base PRIVATE
@@ -52,6 +55,19 @@ target_link_libraries(tcldide-runtime-base PRIVATE
 
 target_compile_options(tcldide-runtime-base PRIVATE
     ${TCLDIDE_WARN_FLAGS}
+)
+
+# The readiness fallback in tcl-poll.c reads one byte to learn whether a pipe
+# is readable, then serves it back through __wrap_read, drops it from the
+# pushback slot in __wrap_close, and drops the slot of a descriptor that
+# __wrap_dup2 replaces. Each wrap flag and the compile definition that
+# asserts the matching __real_ symbol both belong together: with only one of
+# them the byte is either dropped or the link fails on an undefined __wrap or
+# __real symbol.
+target_compile_definitions(tcldide-runtime-base PRIVATE
+    TCL_POLL_HAVE_READ_WRAP=1
+    TCL_POLL_HAVE_CLOSE_WRAP=1
+    TCL_POLL_HAVE_DUP2_WRAP=1
 )
 
 target_link_options(tcldide-runtime-base PRIVATE
@@ -70,6 +86,9 @@ target_link_options(tcldide-runtime-base PRIVATE
     "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','UTF8ToString','FS','stringToUTF8','lengthBytesUTF8','addFunction']"
     "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tcldide_eval','_tcldide_eval_async','_tcldide_result','_tcldide_get_var','_tcldide_set_var','_malloc','_free']"
     "SHELL:-s JSPI_EXPORTS='main,__main_argc_argv,tcldide_eval_async'"
+    "SHELL:-Wl,--wrap=read"
+    "SHELL:-Wl,--wrap=close"
+    "SHELL:-Wl,--wrap=dup2"
     "SHELL:-Wl,--error-limit=0"
     "SHELL:--profiling-funcs"
     "SHELL:--preload-file ${TCL_LIBRARY_DIR}@/tcl"
@@ -213,8 +232,19 @@ target_link_options(tcldide-runtime-tk PRIVATE
     "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','UTF8ToString','FS','stringToUTF8','lengthBytesUTF8','addFunction']"
     # The loop ownership counters are exported so a probe can read the
     # wait core frame stack from JS instead of inferring it from timing.
-    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_eval_queue','_tcldide_pending_run','_tcldide_pending_state','_tcldide_pending_rc','_tcldide_pending_result','_tcldide_result','_tcldide_refusal','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_tcldide_pump_ticks','_tcldide_pump_refusals','_tcldide_pump_events','_tcldide_pump_max_batch','_em_x11_loop_depth','_em_x11_loop_is_evaluating','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
-    "SHELL:-s JSPI_EXPORTS='tick,main,__main_argc_argv,tcldide_eval,tcldide_eval_queue,tcldide_pending_run'"
+    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_eval_queue','_tcldide_pending_run','_tcldide_pending_wait','_tcldide_pending_state','_tcldide_pending_rc','_tcldide_pending_result','_tcldide_result','_tcldide_refusal','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_tcldide_pump_ticks','_tcldide_pump_refusals','_tcldide_pump_events','_tcldide_pump_max_batch','_em_x11_loop_depth','_em_x11_loop_is_evaluating','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
+    "SHELL:-s JSPI_EXPORTS='tick,main,__main_argc_argv,tcldide_eval,tcldide_eval_queue,tcldide_pending_run,tcldide_pending_wait'"
+    # poll.c probes a non-Display fd by reading one byte when FIONREAD is
+    # unavailable, which is the case for every Emscripten pipe. The Tk
+    # runtime never linked the read wrap, so Tcl's first channel read lost
+    # that byte. --wrap=read serves it back through __wrap_read.
+    # --wrap=close and --wrap=dup2 clear the pushback slot of a descriptor
+    # that a close or dup2 replaces, so a reused fd number cannot inherit a
+    # byte from the dead stream. All three symbols live in libX11.a; the
+    # wrap redirects every call site and chains to __real_*.
+    "SHELL:-Wl,--wrap=read"
+    "SHELL:-Wl,--wrap=close"
+    "SHELL:-Wl,--wrap=dup2"
     "SHELL:-Wl,--error-limit=0"
     "SHELL:--profiling-funcs"
     "SHELL:--preload-file ${TCL_LIBRARY_DIR}@/tcl"

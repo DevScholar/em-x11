@@ -52,6 +52,8 @@
 
 #include <emscripten.h>
 
+#include "wait_core.h"
+
 /* Emscripten's <signal.h> defines NSIG as _NSIG (typically 65).
  * Our handler table only tracks the first 32 signals — the rest
  * (real-time signals, etc.) have no wasm analogue. */
@@ -184,8 +186,13 @@ int sigismember(const sigset_t* set, int signum) {
 /* ---- pending-signal API (called from host / poll / notifier) ----------- */
 
 void em_x11_signal_set_pending(int sig) {
-  if (sig > 0 && sig < EM_X11_NSIG)
+  if (sig > 0 && sig < EM_X11_NSIG) {
     g_sig[sig].pending = 1;
+    /* A suspended wait delivers pending signals in its after_yield hook.
+     * Waking it is what makes an alarm or a child exit arrive on the turn
+     * it happens instead of on the next interval. */
+    em_x11_wait_wake();
+  }
 }
 
 /* Check and deliver every pending, non-blocked signal.  Safe to call

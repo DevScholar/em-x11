@@ -20,6 +20,8 @@
 #include "llvm/Transforms/Coroutines/CoroEarly.h"
 #include "llvm/Transforms/Coroutines/CoroSplit.h"
 
+#include <type_traits>
+
 using namespace llvm;
 
 namespace {
@@ -34,6 +36,8 @@ constexpr const char *kForkResult = "forkable_kernel_fork_result";
 constexpr const char *kWaitRequest = "forkable_kernel_request_wait";
 constexpr const char *kWaitResult = "forkable_kernel_wait_result";
 constexpr const char *kWaitStatus = "forkable_kernel_wait_status";
+constexpr const char *kWaitidRequest = "forkable_kernel_request_waitid";
+constexpr const char *kWaitInfo = "forkable_kernel_wait_info";
 constexpr const char *kExecRequest = "forkable_kernel_request_exec";
 constexpr const char *kExecPathRequest = "forkable_kernel_request_exec_path";
 constexpr const char *kPipeRequest = "forkable_kernel_pipe";
@@ -43,8 +47,12 @@ constexpr const char *kKillRequest = "forkable_kernel_kill";
 constexpr const char *kRaiseRequest = "forkable_kernel_raise";
 constexpr const char *kSigactionRequest = "forkable_kernel_sigaction";
 constexpr const char *kSigprocmaskRequest = "forkable_kernel_sigprocmask";
+constexpr const char *kSigpendingRequest = "forkable_kernel_sigpending";
+constexpr const char *kSigreturnRequest = "forkable_kernel_sigreturn";
 constexpr const char *kSigsuspendRequest = "forkable_kernel_request_sigsuspend";
 constexpr const char *kSigsuspendResult = "forkable_kernel_sigsuspend_result";
+constexpr const char *kSigwaitRequest = "forkable_kernel_request_sigwait";
+constexpr const char *kSigwaitResult = "forkable_kernel_sigwait_result";
 constexpr const char *kDup2Request = "forkable_kernel_dup2";
 constexpr const char *kCloseRequest = "forkable_kernel_close";
 constexpr const char *kReadRequest = "forkable_kernel_request_read";
@@ -61,9 +69,18 @@ constexpr const char *kOpenResult = "forkable_kernel_open_result";
 constexpr const char *kLseekRequest = "forkable_kernel_lseek";
 constexpr const char *kUnlinkRequest = "forkable_kernel_request_unlink";
 constexpr const char *kUnlinkResult = "forkable_kernel_unlink_result";
+constexpr const char *kExitRequest = "forkable_kernel_request_exit";
+constexpr const char *kAtexitRequest = "forkable_kernel_atexit";
+constexpr const char *kCxaAtexitRequest = "forkable_kernel_cxa_atexit";
 constexpr const char *kFrameRegister = "forkable_register_frame";
 constexpr const char *kFrameAllocator = "forkable_alloc";
 constexpr const char *kDriveHelper = "forkable_drive_frame";
+// The whole packed result, low half and high half together. A caller that
+// reports an exit status narrows it once, where the status is taken.
+constexpr const char *kFrameResultWide = "forkable_frame_result_wide";
+// The end marker the exit suspend sets in the promise of the frame that is
+// parking. A caller reads it to tell a child that returned from one that ended.
+constexpr const char *kFrameEnded = "forkable_frame_ended";
 constexpr const char *kPrivateRegionTable = "forkable_private_regions";
 constexpr const char *kPrivateRegionCount = "forkable_private_region_count";
 constexpr const char *kSharedRegionTable = "forkable_shared_regions";
@@ -73,6 +90,18 @@ constexpr const char *kSharedSection = "forkable_shared";
 constexpr const char *kStackPointer = "__stack_pointer";
 constexpr const char *kCoroutineSuffix = ".coro";
 constexpr unsigned kPromiseAlignment = 4;
+// One promise layout carries every wasm value type. The result is two i32
+// halves, so an i32, i64, float, double or pointer return needs no per type
+// promise struct and no alignment above four.
+constexpr unsigned kResultLowField = 1;
+constexpr unsigned kResultHighField = 2;
+constexpr unsigned kChildField = 3;
+// The exit suspend sets this word before it parks. A frame whose body only
+// calls exit has no return, so nothing ever stores done, and a driver that
+// took the empty child slot as "not finished yet" resumed a coroutine that
+// had already reached its final suspend. The marker is the end of the frame
+// that done cannot report.
+constexpr unsigned kEndedField = 5;
 constexpr unsigned kFlagMarker = 1;
 constexpr unsigned kFlagAddressTaken = 2;
 constexpr unsigned kFlagPropagated = 4;
@@ -83,7 +112,23 @@ constexpr unsigned kFlagPropagated = 4;
 // after its own resume. Result and done state live in the coroutine promise,
 // which CoroSplit places inside the frame. The original function is rebuilt as
 // a driver with the original signature so existing callers stay valid.
-struct ForkableCoroutinizePass : RequiredPassInfoMixin<ForkableCoroutinizePass> {
+// The informational mixin changed name between the two LLVM trees in use, the
+// one in this sandbox calls it PassInfoMixin and the one the archive line builds
+// with calls it RequiredPassInfoMixin. The interface a pass has to carry is the
+// name, the pipeline print and the required flag, so the pass declares those
+// three and depends on neither name.
+struct ForkablePassMixin {
+  static StringRef name() { return "ForkableCoroutinizePass"; }
+
+  void printPipeline(raw_ostream &stream,
+                     function_ref<StringRef(StringRef)> mapClassName) {
+    stream << mapClassName(name());
+  }
+
+  static bool isRequired() { return true; }
+};
+
+struct ForkableCoroutinizePass : ForkablePassMixin {
   explicit ForkableCoroutinizePass(bool allowBoundedSites)
       : allowBounded(allowBoundedSites) {}
 
@@ -95,7 +140,18 @@ struct ForkableCoroutinizePass : RequiredPassInfoMixin<ForkableCoroutinizePass> 
     if (!validateSuspendableFunctions()) {
       return PreservedAnalyses::all();
     }
+    // A function that was skipped cannot be a frame, so the functions that only
+    // reached a suspend through it go back to a plain call. The recomputation
+    // starts from the direct markers, which is why those are kept apart.
+    propagateSuspendability();
+    collectIndirectSites();
     reportBoundedSites();
+    // sigreturn needs no frame, and a handler is a plain function that never
+    // becomes a coroutine, so the call is lowered across the whole module
+    // instead of inside the functions that get a frame. Doing it before the
+    // transform means every frame body already holds the kernel call.
+    lowerSigreturnCalls(module);
+    lowerGroupCalls(module);
 
     SmallVector<Function *, 8> order = computeTransformOrder();
     for (Function *function : order) {
@@ -137,6 +193,8 @@ private:
   DenseMap<Function *, bool> execPathFunction;
   DenseMap<Function *, bool> ioCallFunction;
   DenseMap<Function *, bool> suspendableFunction;
+  DenseMap<Function *, bool> directSuspendFunction;
+  DenseMap<Function *, bool> skippedFunction;
   DenseMap<Function *, bool> addressTakenFunction;
   SmallVector<std::pair<Function *, std::string>, 8> boundedSites;
   SmallVector<Function *, 8> transformedFunctions;
@@ -197,11 +255,16 @@ private:
     return callee != nullptr && callee->getName() == "pipe2";
   }
 
-  // The kernel models four signals by number, so only a constant number in that
-  // set is lowered. SIGUSR1, SIGUSR2, SIGPIPE and SIGTERM cover a demo without
-  // turning every signal call into a kernel call.
+  // The kernel models a fixed set of signals by number, so only a constant in
+  // that set is lowered. SIGUSR1, SIGUSR2, SIGPIPE, SIGTERM and SIGCHLD cover a
+  // demo without turning every signal call into a kernel call, and the three
+  // job control numbers are what a stopped or continued child needs. SIGKILL is
+  // in the set so the kernel is the one table that answers for it, including the
+  // refusal a signal call earns for a number that cannot be caught.
   static bool isModelledSignal(unsigned number) {
-    return number == 10 || number == 12 || number == 13 || number == 15;
+    return number == 9 || number == 10 || number == 12 || number == 13 ||
+           number == 15 || number == 17 || number == 18 || number == 19 ||
+           number == 20;
   }
 
   static bool isSignalCall(const CallBase *call) {
@@ -230,11 +293,37 @@ private:
     return callee != nullptr && callee->getName() == "sigprocmask";
   }
 
+  // sigpending reads the kernel pending mask into the caller set, so it is
+  // retargeted like sigprocmask and needs no suspend.
+  static bool isSigpendingCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigpending";
+  }
+
   // sigsuspend parks the frame until a signal arrives, so it takes the same
   // request and resume shape as read and wait.
   static bool isSigsuspendCall(const CallBase *call) {
     const Function *callee = call->getCalledFunction();
     return callee != nullptr && callee->getName() == "sigsuspend";
+  }
+
+  // sigwait, sigwaitinfo and sigtimedwait park until one of the signals in the
+  // set is pending. The kernel removes the instance and fills the two possible
+  // outputs, so the three calls share one request and differ only in which
+  // result the kernel reports and in the timeout pointer sigtimedwait adds.
+  static bool isSigwaitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigwait";
+  }
+
+  static bool isSigwaitinfoCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigwaitinfo";
+  }
+
+  static bool isSigtimedwaitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigtimedwait";
   }
 
   static bool isKillCall(const CallBase *call) {
@@ -250,6 +339,15 @@ private:
   static bool isDup2Call(const CallBase *call) {
     const Function *callee = call->getCalledFunction();
     return callee != nullptr && callee->getName() == "dup2";
+  }
+
+  // sigreturn is the call a three argument handler makes when it wants the mask
+  // it wrote into its frame. It never appears in a libc header, so a program
+  // declares it itself and the pass is what gives it a body.
+  static bool isSigreturnCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && (callee->getName() == "sigreturn" ||
+                                 callee->getName() == "rt_sigreturn");
   }
 
   static bool isCloseCall(const CallBase *call) {
@@ -313,6 +411,40 @@ private:
     return callee != nullptr && callee->getName() == "unlink";
   }
 
+  // exit and _exit end the calling process and never return to their caller.
+  // The pass parks the frame on a suspend the kernel never resumes, so the
+  // statements after the call do not run and the parent sees the code through
+  // waitpid. `_Exit` is the C11 spelling of the same entry point. The two names
+  // differ in one thing here. `exit` flushes the stdio streams first and `_exit`
+  // does not, so the request carries a flag word for the kernel.
+  static bool isExitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == "exit" || name == "_exit" || name == "_Exit";
+  }
+
+  static bool isFlushingExitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "exit";
+  }
+
+  // `atexit` and `__cxa_atexit` register a function that `exit` runs before the
+  // process ends. The kernel keeps the table in the process entry so a fork
+  // copies it, and both entry points have the same signature as the libc one,
+  // so the call keeps its arguments and its result.
+  static bool isAtexitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "atexit";
+  }
+
+  static bool isCxaAtexitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "__cxa_atexit";
+  }
+
   static bool isWaitCall(const CallBase *call) {
     const Function *callee = call->getCalledFunction();
     if (callee == nullptr) {
@@ -320,6 +452,14 @@ private:
     }
     StringRef name = callee->getName();
     return name == kWaitMarker || name == "waitpid" || name == "wait";
+  }
+
+  // waitid parks the same way and fills a siginfo_t instead of a status word.
+  // The id type and the id name the child, and the option bits decide which
+  // events the call accepts.
+  static bool isWaitidCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "waitid";
   }
 
   // A JSPI function parks through a suspending import, which unwinds the wasm
@@ -334,11 +474,102 @@ private:
     return name == "emscripten_sleep" || name == "emscripten_yield";
   }
 
+  static StructType *getPromiseType(LLVMContext &context) {
+    Type *int32Type = Type::getInt32Ty(context);
+    Type *pointerType = PointerType::get(context, 0);
+    return StructType::get(context, {int32Type, int32Type, int32Type,
+                                     pointerType, pointerType, int32Type});
+  }
+
+  // A return value is widened to 64 bits, so one promise layout carries every
+  // value type. A negative integer keeps its sign through the extension, a
+  // float keeps its bit pattern, and a pointer becomes an integer.
+  static Value *packResult(IRBuilder<> &builder, Value *value) {
+    Type *type = value->getType();
+    if (type->isIntegerTy()) {
+      if (type->getIntegerBitWidth() < 64) {
+        return builder.CreateSExt(value, builder.getInt64Ty());
+      }
+      return value;
+    }
+    if (type->isFloatTy()) {
+      Value *bits = builder.CreateBitCast(value, builder.getInt32Ty());
+      return builder.CreateZExt(bits, builder.getInt64Ty());
+    }
+    if (type->isDoubleTy()) {
+      return builder.CreateBitCast(value, builder.getInt64Ty());
+    }
+    if (type->isPointerTy()) {
+      return builder.CreatePtrToInt(value, builder.getInt64Ty());
+    }
+    return nullptr;
+  }
+
+  static Value *unpackResult(IRBuilder<> &builder, Value *bits, Type *type) {
+    if (type->isVoidTy()) {
+      return nullptr;
+    }
+    if (type->isIntegerTy()) {
+      if (type->getIntegerBitWidth() < 64) {
+        return builder.CreateTrunc(bits, type);
+      }
+      return bits;
+    }
+    if (type->isFloatTy()) {
+      Value *low = builder.CreateTrunc(bits, builder.getInt32Ty());
+      return builder.CreateBitCast(low, type);
+    }
+    if (type->isDoubleTy()) {
+      return builder.CreateBitCast(bits, type);
+    }
+    if (type->isPointerTy()) {
+      return builder.CreateIntToPtr(bits, type);
+    }
+    return nullptr;
+  }
+
+  static void storePackedResult(IRBuilder<> &builder, StructType *promiseType,
+                                Value *promise, Value *packed) {
+    Value *low = builder.CreateTrunc(packed, builder.getInt32Ty());
+    Value *high = builder.CreateTrunc(
+        builder.CreateLShr(packed, builder.getInt64(32)),
+        builder.getInt32Ty());
+    builder.CreateStore(
+        low, builder.CreateStructGEP(promiseType, promise, kResultLowField));
+    builder.CreateStore(
+        high, builder.CreateStructGEP(promiseType, promise, kResultHighField));
+  }
+
+  static Value *loadPackedResult(IRBuilder<> &builder, StructType *promiseType,
+                                 Value *promise) {
+    Type *int32Type = builder.getInt32Ty();
+    Value *low = builder.CreateLoad(
+        int32Type,
+        builder.CreateStructGEP(promiseType, promise, kResultLowField));
+    Value *high = builder.CreateLoad(
+        int32Type,
+        builder.CreateStructGEP(promiseType, promise, kResultHighField));
+    Value *wideLow = builder.CreateZExt(low, builder.getInt64Ty());
+    Value *wideHigh = builder.CreateZExt(high, builder.getInt64Ty());
+    return builder.CreateOr(
+        wideLow, builder.CreateShl(wideHigh, builder.getInt64(32)));
+  }
+
+  static bool isValueReturnType(Type *type) {
+    if (type->isVoidTy()) {
+      return true;
+    }
+    if (type->isIntegerTy()) {
+      return type->getIntegerBitWidth() <= 64;
+    }
+    return type->isFloatTy() || type->isDoubleTy() || type->isPointerTy();
+  }
+
   static bool canTransform(Function &function) {
     if (function.isDeclaration()) {
       return false;
     }
-    if (!function.getReturnType()->isIntegerTy(32)) {
+    if (!isValueReturnType(function.getReturnType())) {
       return false;
     }
     for (Instruction &instruction : instructions(function)) {
@@ -347,7 +578,13 @@ private:
       }
       if (auto *returnInst = dyn_cast<ReturnInst>(&instruction)) {
         Value *value = returnInst->getReturnValue();
-        if (value == nullptr || !value->getType()->isIntegerTy(32)) {
+        if (value == nullptr) {
+          if (!function.getReturnType()->isVoidTy()) {
+            return false;
+          }
+          continue;
+        }
+        if (value->getType() != function.getReturnType()) {
           return false;
         }
       }
@@ -401,26 +638,65 @@ private:
           waitFunction[&function] = true;
           suspendableFunction[&function] = true;
         }
+        if (isWaitidCall(call)) {
+          waitFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        // sigwait, sigwaitinfo and sigtimedwait park the frame until the kernel
+        // has a signal to report, so a function that only calls one of them
+        // still needs a frame. Without this the call stays the libc one and the
+        // wait happens outside the kernel, which is what the sleep probe hit.
+        if (isSigwaitCall(call) || isSigwaitinfoCall(call) ||
+            isSigtimedwaitCall(call)) {
+          waitFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isExitCall(call)) {
+          suspendableFunction[&function] = true;
+        }
         if (isJsPiCall(call)) {
           jsPiFunction[&function] = true;
         }
       }
       for (User *user : function.users()) {
+        // An alias is a second name for the symbol, not a pointer value.
+        // Emscripten defines __main_void as an alias to main, and counting
+        // that use would make main a candidate of its own indirect site and
+        // turn a dispatch over the real targets into a cycle.
+        if (isa<GlobalAlias>(user)) {
+          continue;
+        }
         auto *call = dyn_cast<CallBase>(user);
         if (call != nullptr && call->getCalledOperand() == &function) {
           continue;
         }
         addressTakenFunction[&function] = true;
       }
+      // Only the markers above count as a direct suspend. Everything the walk
+      // below adds is a caller of one, and that set has to be recomputable.
+      if (suspendableFunction.lookup(&function)) {
+        directSuspendFunction[&function] = true;
+      }
     }
   }
 
+  // The set is rebuilt from the direct markers on every call, so a function
+  // that was skipped in validation does not stay marked through its callers.
   void propagateSuspendability() {
+    for (Function &function : *module) {
+      if (function.isDeclaration()) {
+        continue;
+      }
+      suspendableFunction[&function] =
+          directSuspendFunction.lookup(&function) &&
+          !skippedFunction.lookup(&function);
+    }
     bool changed = true;
     while (changed) {
       changed = false;
       for (Function &function : *module) {
-        if (function.isDeclaration() || suspendableFunction.lookup(&function)) {
+        if (function.isDeclaration() || suspendableFunction.lookup(&function) ||
+            skippedFunction.lookup(&function)) {
           continue;
         }
         for (Instruction &instruction : instructions(function)) {
@@ -434,16 +710,28 @@ private:
               changed = true;
               break;
             }
+            continue;
+          }
+          // A call through a pointer can reach any candidate of its type, so a
+          // single suspendable candidate is enough to make the caller a frame.
+          // The dispatch at the site is built once every candidate is ordered.
+          SmallVector<Function *, 4> candidates;
+          collectIndirectCandidates(call, candidates);
+          if (!candidates.empty()) {
+            suspendableFunction[&function] = true;
+            changed = true;
+            break;
           }
         }
       }
     }
-    collectIndirectSites();
   }
 
-  // Indirect call sites are reported, not transformed. A call through a table
-  // cannot park its caller, so the caller keeps normal call semantics and the
-  // callee is driven to completion. Strict mode rejects these sites instead.
+  // An indirect call is a dispatch site when at least one candidate target is a
+  // frame. The site compares the pointer against each candidate and parks the
+  // caller on the candidate it matched, so the kernel can schedule that callee.
+  // A pointer outside the candidate set keeps normal call semantics, which is
+  // safe because no other function of this type is suspendable.
   void collectIndirectSites() {
     for (Function &function : *module) {
       if (function.isDeclaration()) {
@@ -454,18 +742,36 @@ private:
         if (call == nullptr || call->getCalledFunction() != nullptr) {
           continue;
         }
-        Function *target = findIndirectTarget(call);
-        if (target == nullptr) {
+        SmallVector<Function *, 4> candidates;
+        collectIndirectCandidates(call, candidates);
+        if (candidates.empty()) {
+          continue;
+        }
+        // A site in a function that validation skipped has no frame to park,
+        // and a candidate without a supported shape has no coroutine to call.
+        // Both are left to the bounded pipeline and stop strict mode.
+        bool dispatchable = !skippedFunction.lookup(&function);
+        for (Function *candidate : candidates) {
+          if (!canTransform(*candidate) ||
+              skippedFunction.lookup(candidate)) {
+            dispatchable = false;
+            break;
+          }
+        }
+        if (dispatchable) {
           continue;
         }
         boundedSites.push_back(
-            {&function, "indirect call may reach suspendable " +
-                            target->getName().str()});
+            {&function, "indirect call has no frame for every candidate"});
       }
     }
   }
 
-  Function *findIndirectTarget(CallBase *call) {
+  // Every candidate target of an indirect call is a definition whose address is
+  // taken, whose type is the call type, and which needs a frame. The set is
+  // resolved in module order so the dispatch the pass builds is deterministic.
+  void collectIndirectCandidates(CallBase *call,
+                                 SmallVectorImpl<Function *> &candidates) {
     FunctionType *callType = call->getFunctionType();
     for (Function &candidate : *module) {
       if (candidate.isDeclaration() ||
@@ -475,11 +781,11 @@ private:
       if (candidate.getFunctionType() != callType) {
         continue;
       }
-      if (suspendableFunction.lookup(&candidate)) {
-        return &candidate;
+      if (!suspendableFunction.lookup(&candidate)) {
+        continue;
       }
+      candidates.push_back(&candidate);
     }
-    return nullptr;
   }
 
   bool validateSuspendableFunctions() {
@@ -512,6 +818,17 @@ private:
       if (canTransform(function)) {
         continue;
       }
+      // One promise layout now carries void, integer, float, double and pointer
+      // returns, so only a shape outside that set is skipped. A struct or
+      // vector return has no place in the result slot, and the function keeps
+      // its libc calls, which is reported because a fork or exit inside it then
+      // acts on the whole instance.
+      if (!isValueReturnType(function.getReturnType())) {
+        errs() << "[forkable-coro] skip " << function.getName()
+               << " return type is not a value type\n";
+        skippedFunction[&function] = true;
+        continue;
+      }
       if (!allowBounded) {
         std::string message =
             "forkable: function " + function.getName().str() +
@@ -520,7 +837,7 @@ private:
       }
       errs() << "[forkable-coro] skip " << function.getName()
              << " shape not supported\n";
-      suspendableFunction[&function] = false;
+      skippedFunction[&function] = true;
     }
     return true;
   }
@@ -562,7 +879,23 @@ private:
             continue;
           }
           Function *callee = call->getCalledFunction();
-          if (callee == nullptr || !suspendableFunction.lookup(callee)) {
+          if (callee == nullptr) {
+            // Every candidate the dispatch can call needs its coroutine before
+            // the caller is transformed, the same way a direct callee does.
+            SmallVector<Function *, 4> candidates;
+            collectIndirectCandidates(call, candidates);
+            for (Function *candidate : candidates) {
+              if (!scheduled.count(candidate)) {
+                ready = false;
+                break;
+              }
+            }
+            if (!ready) {
+              break;
+            }
+            continue;
+          }
+          if (!suspendableFunction.lookup(callee)) {
             continue;
           }
           if (!scheduled.count(callee)) {
@@ -601,8 +934,7 @@ private:
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
     Type *int32Type = Type::getInt32Ty(context);
-    StructType *promiseType = StructType::get(
-        context, {int32Type, int32Type, pointerType, pointerType});
+    StructType *promiseType = getPromiseType(context);
 
     std::string baseName = function.getName().str();
     FunctionType *originalType = function.getFunctionType();
@@ -655,9 +987,20 @@ private:
         prologueBuilder.CreateStructGEP(promiseType, promise, 0));
     prologueBuilder.CreateStore(
         prologueBuilder.getInt32(0),
-        prologueBuilder.CreateStructGEP(promiseType, promise, 1));
+        prologueBuilder.CreateStructGEP(promiseType, promise, kResultLowField));
     prologueBuilder.CreateStore(
-        nullPointer, prologueBuilder.CreateStructGEP(promiseType, promise, 2));
+        prologueBuilder.getInt32(0),
+        prologueBuilder.CreateStructGEP(promiseType, promise, kResultHighField));
+    prologueBuilder.CreateStore(
+        nullPointer,
+        prologueBuilder.CreateStructGEP(promiseType, promise, kChildField));
+    // The end marker starts clear. CoroSplit copies the promise into the frame
+    // byte for byte, so a field the prologue never writes reaches the frame
+    // with whatever the alloca held, and a driver reading it would stop before
+    // the frame ran.
+    prologueBuilder.CreateStore(
+        prologueBuilder.getInt32(0),
+        prologueBuilder.CreateStructGEP(promiseType, promise, kEndedField));
     Value *coroIdValue = prologueBuilder.CreateCall(
         coroId, {prologueBuilder.getInt32(kPromiseAlignment), promise,
                  nullPointer, nullPointer});
@@ -681,6 +1024,7 @@ private:
     SmallVector<CallInst *, 16> markerCalls;
     SmallVector<CallInst *, 16> forkCalls;
     SmallVector<CallInst *, 16> waitCalls;
+    SmallVector<CallInst *, 16> waitidCalls;
     SmallVector<CallInst *, 16> execCalls;
     SmallVector<CallInst *, 16> execPathCalls;
     SmallVector<CallInst *, 16> pipeCalls;
@@ -690,7 +1034,11 @@ private:
     SmallVector<CallInst *, 16> raiseCalls;
     SmallVector<CallInst *, 16> sigactionCalls;
     SmallVector<CallInst *, 16> sigprocmaskCalls;
+    SmallVector<CallInst *, 16> sigpendingCalls;
     SmallVector<CallInst *, 16> sigsuspendCalls;
+    SmallVector<CallInst *, 16> sigwaitCalls;
+    SmallVector<CallInst *, 16> sigwaitinfoCalls;
+    SmallVector<CallInst *, 16> sigtimedwaitCalls;
     SmallVector<CallInst *, 16> dup2Calls;
     SmallVector<CallInst *, 16> closeCalls;
     SmallVector<CallInst *, 16> readCalls;
@@ -701,7 +1049,11 @@ private:
     SmallVector<CallInst *, 16> openCalls;
     SmallVector<CallInst *, 16> lseekCalls;
     SmallVector<CallInst *, 16> unlinkCalls;
+    SmallVector<CallInst *, 16> exitCalls;
+    SmallVector<CallInst *, 8> atexitCalls;
+    SmallVector<CallInst *, 8> cxaAtexitCalls;
     SmallVector<CallInst *, 16> calleeCalls;
+    SmallVector<CallInst *, 16> indirectCalls;
     for (Instruction &instruction : instructions(*coroutine)) {
       auto *call = dyn_cast<CallInst>(&instruction);
       if (call == nullptr) {
@@ -717,6 +1069,10 @@ private:
       }
       if (isWaitCall(call)) {
         waitCalls.push_back(call);
+        continue;
+      }
+      if (isWaitidCall(call)) {
+        waitidCalls.push_back(call);
         continue;
       }
       if (isExecCall(call)) {
@@ -755,8 +1111,24 @@ private:
         sigprocmaskCalls.push_back(call);
         continue;
       }
+      if (isSigpendingCall(call)) {
+        sigpendingCalls.push_back(call);
+        continue;
+      }
       if (isSigsuspendCall(call)) {
         sigsuspendCalls.push_back(call);
+        continue;
+      }
+      if (isSigwaitCall(call)) {
+        sigwaitCalls.push_back(call);
+        continue;
+      }
+      if (isSigwaitinfoCall(call)) {
+        sigwaitinfoCalls.push_back(call);
+        continue;
+      }
+      if (isSigtimedwaitCall(call)) {
+        sigtimedwaitCalls.push_back(call);
         continue;
       }
       if (isDup2Call(call)) {
@@ -799,8 +1171,45 @@ private:
         unlinkCalls.push_back(call);
         continue;
       }
+      if (isExitCall(call)) {
+        exitCalls.push_back(call);
+        continue;
+      }
+      if (isAtexitCall(call)) {
+        atexitCalls.push_back(call);
+        continue;
+      }
+      if (isCxaAtexitCall(call)) {
+        cxaAtexitCalls.push_back(call);
+        continue;
+      }
       Function *callee = call->getCalledFunction();
-      if (callee == nullptr || !suspendableFunction.lookup(callee)) {
+      if (callee == nullptr) {
+        // The dispatch can only be built against candidates whose coroutine
+        // already exists. A candidate left behind by a cycle keeps the call
+        // bounded, which is the path strict mode refuses before this point.
+        SmallVector<Function *, 4> candidates;
+        collectIndirectCandidates(call, candidates);
+        bool ready = !candidates.empty();
+        for (Function *candidate : candidates) {
+          Function *candidateCoroutine = module->getFunction(
+              candidate->getName().str() + kCoroutineSuffix);
+          if (candidateCoroutine == nullptr ||
+              candidateCoroutine->isDeclaration()) {
+            ready = false;
+            break;
+          }
+        }
+        if (ready) {
+          indirectCalls.push_back(call);
+        } else if (!candidates.empty()) {
+          boundedSites.push_back(
+              {&function, "indirect callee is not transformed yet, call stays "
+                          "bounded"});
+        }
+        continue;
+      }
+      if (!suspendableFunction.lookup(callee)) {
         continue;
       }
       Function *calleeCoroutine =
@@ -819,6 +1228,9 @@ private:
     }
     for (CallInst *waitCall : waitCalls) {
       insertWaitSuspend(waitCall, handle, coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *waitidCall : waitidCalls) {
+      insertWaitidSuspend(waitidCall, handle, coroSave, coroSuspend, exitBlock);
     }
     for (CallInst *execCall : execCalls) {
       insertExecSuspend(execCall, kExecRequest, {execCall->getArgOperand(0)},
@@ -851,10 +1263,25 @@ private:
     for (CallInst *sigprocmaskCall : sigprocmaskCalls) {
       replaceWithKernelCall(sigprocmaskCall, kSigprocmaskRequest);
     }
+    for (CallInst *sigpendingCall : sigpendingCalls) {
+      replaceWithKernelCall(sigpendingCall, kSigpendingRequest);
+    }
     for (CallInst *sigsuspendCall : sigsuspendCalls) {
       insertIoRequestSuspend(sigsuspendCall, kSigsuspendRequest,
                              kSigsuspendResult, handle, coroSave, coroSuspend,
                              exitBlock);
+    }
+    for (CallInst *sigwaitCall : sigwaitCalls) {
+      insertSigwaitSuspend(sigwaitCall, 0, handle, coroSave, coroSuspend,
+                           exitBlock);
+    }
+    for (CallInst *sigwaitinfoCall : sigwaitinfoCalls) {
+      insertSigwaitSuspend(sigwaitinfoCall, 1, handle, coroSave, coroSuspend,
+                           exitBlock);
+    }
+    for (CallInst *sigtimedwaitCall : sigtimedwaitCalls) {
+      insertSigwaitSuspend(sigtimedwaitCall, 2, handle, coroSave, coroSuspend,
+                           exitBlock);
     }
     for (CallInst *dup2Call : dup2Calls) {
       replaceWithKernelCall(dup2Call, kDup2Request);
@@ -890,6 +1317,18 @@ private:
     for (CallInst *unlinkCall : unlinkCalls) {
       insertUnlinkSuspend(unlinkCall, handle, coroSave, coroSuspend, exitBlock);
     }
+    for (CallInst *exitCall : exitCalls) {
+      insertExitSuspend(exitCall, handle, promiseType, coroPromise, coroSave,
+                        coroSuspend, exitBlock);
+    }
+    // A registration does not suspend, so the call is replaced in place and the
+    // statements after it keep running.
+    for (CallInst *atexitCall : atexitCalls) {
+      replaceWithKernelCall(atexitCall, kAtexitRequest);
+    }
+    for (CallInst *atexitCall : cxaAtexitCalls) {
+      replaceWithKernelCall(atexitCall, kCxaAtexitRequest);
+    }
     for (CallInst *markerCall : markerCalls) {
       insertMarkerSuspend(markerCall, handle, coroSave, coroSuspend, exitBlock);
     }
@@ -897,9 +1336,13 @@ private:
       insertCalleeTrampoline(calleeCall, coroutine, handle, promiseType,
                              coroSave, coroSuspend, coroPromise, exitBlock);
     }
+    for (CallInst *indirectCall : indirectCalls) {
+      insertIndirectDispatch(indirectCall, coroutine, handle, promiseType,
+                             coroSave, coroSuspend, coroPromise, exitBlock);
+    }
 
-    if (!lowerReturns(coroutine, handle, exitBlock, promiseType,
-                      coroPromise)) {
+    if (!lowerReturns(coroutine, handle, exitBlock, promiseType, coroPromise,
+                      originalType->getReturnType())) {
       return false;
     }
 
@@ -999,6 +1442,72 @@ private:
   // pipe, dup2 and close only change the kernel descriptor table, so the call
   // can be retargeted without a suspend. The kernel writes through the pointer
   // while this process image is active.
+  // A sigreturn call is only a request to keep the mask the handler wrote, so it
+  // needs no frame and no suspend. The walk covers every definition, because the
+  // handler that makes the call is usually not a coroutine.
+  void lowerSigreturnCalls(Module &module) {
+    SmallVector<CallInst *, 8> calls;
+    for (Function &function : module) {
+      if (function.isDeclaration()) {
+        continue;
+      }
+      for (Instruction &instruction : instructions(function)) {
+        auto *call = dyn_cast<CallInst>(&instruction);
+        if (call != nullptr && isSigreturnCall(call)) {
+          calls.push_back(call);
+        }
+      }
+    }
+    for (CallInst *call : calls) {
+      replaceWithKernelCall(call, kSigreturnRequest);
+    }
+  }
+
+  // The group and session calls only read or write the process entry, so they
+  // need no frame. The names share the shape of the calls they replace, so the
+  // same module wide walk can hand each one its kernel name.
+  static StringRef kernelGroupName(StringRef name) {
+    if (name == "getpgrp") {
+      return "forkable_kernel_getpgrp";
+    }
+    if (name == "getpgid") {
+      return "forkable_kernel_getpgid";
+    }
+    if (name == "setpgid") {
+      return "forkable_kernel_setpgid";
+    }
+    if (name == "getsid") {
+      return "forkable_kernel_getsid";
+    }
+    if (name == "setsid") {
+      return "forkable_kernel_setsid";
+    }
+    return StringRef();
+  }
+
+  void lowerGroupCalls(Module &module) {
+    SmallVector<std::pair<CallInst *, StringRef>, 8> calls;
+    for (Function &function : module) {
+      if (function.isDeclaration()) {
+        continue;
+      }
+      for (Instruction &instruction : instructions(function)) {
+        auto *call = dyn_cast<CallInst>(&instruction);
+        if (call == nullptr || call->getCalledFunction() == nullptr) {
+          continue;
+        }
+        StringRef kernelName =
+            kernelGroupName(call->getCalledFunction()->getName());
+        if (!kernelName.empty()) {
+          calls.push_back({call, kernelName});
+        }
+      }
+    }
+    for (auto &entry : calls) {
+      replaceWithKernelCall(entry.first, entry.second);
+    }
+  }
+
   void replaceWithKernelCall(CallInst *call, StringRef name) {
     IRBuilder<> builder(call);
     SmallVector<Value *, 4> arguments(call->args());
@@ -1096,6 +1605,56 @@ private:
     call->eraseFromParent();
   }
 
+  // exit and _exit never return. The kernel records the code, flushes the
+  // stdio streams when the flag says the call was `exit`, and ends the calling
+  // process before the park. The scheduler never resumes a frame of a process
+  // that has exited, so nothing after the call runs. The block below the call
+  // is left unreferenced; it holds the compiler's unreachable marker or, in a
+  // function that continues after a non returning branch, dead code.
+  void insertExitSuspend(CallInst *exitCall, Value *handle,
+                         StructType *promiseType, Function *coroPromise,
+                         Function *coroSave, Function *coroSuspend,
+                         BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    BasicBlock *block = exitCall->getParent();
+    block->splitBasicBlock(exitCall, "exit.dead");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    Value *code = exitCall->getArgOperand(0);
+    Value *flush =
+        ConstantInt::get(int32Type, isFlushingExitCall(exitCall) ? 1 : 0);
+    FunctionCallee request = module->getOrInsertFunction(
+        kExitRequest,
+        FunctionType::get(Type::getVoidTy(context), {int32Type, int32Type},
+                          false));
+    builder.CreateCall(request, {code, flush});
+    exitCall->eraseFromParent();
+    // The marker is what tells the driver this frame will never come back. It
+    // is stored before the park, so a driver that reads it after the frame
+    // suspended sees the end without resuming the frame again. The code goes in
+    // the result cell beside it, because a caller that stops on the marker has
+    // no value of its own and hands this code up instead of an empty cell.
+    Value *promise = builder.CreateCall(
+        coroPromise, {handle, builder.getInt32(kPromiseAlignment),
+                      builder.getFalse()});
+    Value *packedCode = packResult(builder, code);
+    if (packedCode != nullptr) {
+      storePackedResult(builder, promiseType, promise, packedCode);
+    }
+    builder.CreateStore(
+        builder.getInt32(1),
+        builder.CreateStructGEP(promiseType, promise, kEndedField));
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    // Both states return through the shared cleanup block, so a resume that
+    // should never happen still stays parked instead of falling through.
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), exitBlock);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+  }
+
   // read and write may block, so they park the frame and read the byte count
   // from the kernel after the resume.
   void insertIoRequestSuspend(CallInst *ioCall, StringRef requestName,
@@ -1130,6 +1689,57 @@ private:
     Value *byteCount = continuationBuilder.CreateCall(result, {});
     ioCall->replaceAllUsesWith(byteCount);
     ioCall->eraseFromParent();
+  }
+
+  // sigwait, sigwaitinfo and sigtimedwait park the frame and read the kernel
+  // result after the resume. The set stays in the caller image, and the kernel
+  // writes the number or the siginfo_t there, so the request carries both
+  // pointers, the timeout pointer when the call has one, and a flag that names
+  // which call asked. `sigwait` reports zero and stores the number,
+  // `sigwaitinfo` and `sigtimedwait` report the number and fill the structure.
+  void insertSigwaitSuspend(CallInst *call, int kind, Value *handle,
+                            Function *coroSave, Function *coroSuspend,
+                            BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    Type *pointerType = PointerType::get(context, 0);
+    BasicBlock *block = call->getParent();
+    BasicBlock *continuation =
+        block->splitBasicBlock(call, "sigwait.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    Value *set = call->getArgOperand(0);
+    Value *number = kind == 0 ? call->getArgOperand(1)
+                              : ConstantPointerNull::get(
+                                    cast<PointerType>(pointerType));
+    Value *info = kind != 0
+                      ? call->getArgOperand(1)
+                      : ConstantPointerNull::get(cast<PointerType>(pointerType));
+    Value *timeout =
+        kind == 2 ? call->getArgOperand(2)
+                  : ConstantPointerNull::get(cast<PointerType>(pointerType));
+    FunctionType *requestType =
+        FunctionType::get(Type::getVoidTy(context),
+                          {pointerType, pointerType, pointerType, pointerType,
+                           int32Type},
+                          false);
+    FunctionCallee request =
+        module->getOrInsertFunction(kSigwaitRequest, requestType);
+    builder.CreateCall(request, {set, number, info, timeout,
+                                 ConstantInt::get(int32Type, kind)});
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(call);
+    FunctionCallee result =
+        module->getOrInsertFunction(kSigwaitResult, int32Type);
+    Value *answer = continuationBuilder.CreateCall(result, {});
+    call->replaceAllUsesWith(answer);
+    call->eraseFromParent();
   }
 
   void insertWaitSuspend(CallInst *waitCall, Value *handle,
@@ -1176,13 +1786,56 @@ private:
     waitCall->eraseFromParent();
   }
 
+  // waitid parks like waitpid and reports through the structure pointer the
+  // caller passed. The kernel answers with the child pid it found, and the
+  // completion writes the siginfo_t while the caller image is active. A call
+  // that found nothing reports zero, and a failure reports minus one, so the
+  // pid decides which of the two the call returns.
+  void insertWaitidSuspend(CallInst *call, Value *handle, Function *coroSave,
+                           Function *coroSuspend, BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    Type *pointerType = PointerType::get(context, 0);
+    BasicBlock *block = call->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(call, "waitid.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    FunctionCallee request =
+        module->getOrInsertFunction(kWaitidRequest, Type::getVoidTy(context),
+                                    int32Type, int32Type, pointerType, int32Type);
+    builder.CreateCall(request,
+                       {call->getArgOperand(0), call->getArgOperand(1),
+                        call->getArgOperand(2), call->getArgOperand(3)});
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(call);
+    FunctionCallee waitResult =
+        module->getOrInsertFunction(kWaitResult, int32Type);
+    Value *pid = continuationBuilder.CreateCall(waitResult, {});
+    FunctionCallee fillInfo =
+        module->getOrInsertFunction(kWaitInfo, Type::getVoidTy(context),
+                                    pointerType);
+    continuationBuilder.CreateCall(fillInfo, {call->getArgOperand(2)});
+    Value *failed = continuationBuilder.CreateICmpSLT(
+        pid, ConstantInt::get(int32Type, 0));
+    Value *answer = continuationBuilder.CreateSelect(
+        failed, ConstantInt::get(int32Type, -1),
+        ConstantInt::get(int32Type, 0));
+    call->replaceAllUsesWith(answer);
+    call->eraseFromParent();
+  }
+
   void insertCalleeTrampoline(CallInst *call, Function *coroutine,
                               Value *handle, StructType *promiseType,
                               Function *coroSave, Function *coroSuspend,
                               Function *coroPromise, BasicBlock *exitBlock) {
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
-    Type *int32Type = Type::getInt32Ty(context);
 
     Function *callee = call->getCalledFunction();
     Function *calleeCoroutine =
@@ -1210,7 +1863,8 @@ private:
         coroPromise,
         {handle, builder.getInt32(kPromiseAlignment), builder.getFalse()});
     builder.CreateStore(
-        childHandle, builder.CreateStructGEP(promiseType, selfPromise, 2));
+        childHandle,
+        builder.CreateStructGEP(promiseType, selfPromise, kChildField));
     Value *saveToken = builder.CreateCall(coroSave, {handle});
     Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
     SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
@@ -1220,30 +1874,261 @@ private:
     // The scheduler, not this frame, resumes the child. By the time control
     // returns here the child has reported done, so the result is final. The
     // slot is cleared so the next park is not mistaken for a child call.
+    //
+    // A child that ended through exit reports it in the end marker of its own
+    // promise and never writes a result. The caller has to stop at the call
+    // site too, because a real call never comes back, and the statements after
+    // it would otherwise read a cell the child never wrote. The kernel path
+    // ends the process before the caller is resumed, so this branch is what
+    // makes a direct driver call of an exit helper behave like a real call.
+    Type *int32Type = Type::getInt32Ty(context);
+    Constant *nullPointer =
+        ConstantPointerNull::get(cast<PointerType>(pointerType));
+    FunctionCallee endedFunction = module->getOrInsertFunction(
+        kFrameEnded, FunctionType::get(int32Type, {pointerType}, false));
+
     IRBuilder<> restBuilder(rest);
     restBuilder.SetInsertPoint(rest, rest->begin());
     Value *resumePromise = restBuilder.CreateCall(
         coroPromise, {handle, restBuilder.getInt32(kPromiseAlignment),
                       restBuilder.getFalse()});
     Value *childSlot =
-        restBuilder.CreateStructGEP(promiseType, resumePromise, 2);
+        restBuilder.CreateStructGEP(promiseType, resumePromise, kChildField);
     Value *child = restBuilder.CreateLoad(pointerType, childSlot);
-    restBuilder.CreateStore(
-        ConstantPointerNull::get(cast<PointerType>(pointerType)), childSlot);
-    Value *childPromise = restBuilder.CreateCall(
-        coroPromise, {child, restBuilder.getInt32(kPromiseAlignment),
-                      restBuilder.getFalse()});
-    Value *result = restBuilder.CreateLoad(
-        int32Type, restBuilder.CreateStructGEP(promiseType, childPromise, 1));
+    restBuilder.CreateStore(nullPointer, childSlot);
+    Value *hasChild = restBuilder.CreateICmpNE(child, nullPointer);
+    Instruction *firstContinuation = &*restBuilder.GetInsertPoint();
+    BasicBlock *continuation =
+        rest->splitBasicBlock(firstContinuation, "child.value");
+    rest->getTerminator()->eraseFromParent();
+    BasicBlock *check = BasicBlock::Create(context, "child.check", coroutine);
+    BasicBlock *endedBlock =
+        BasicBlock::Create(context, "child.ended", coroutine);
+    IRBuilder<> branchBuilder(rest);
+    branchBuilder.SetInsertPoint(rest, rest->end());
+    branchBuilder.CreateCondBr(hasChild, check, continuation);
 
-    call->replaceAllUsesWith(result);
+    IRBuilder<> checkBuilder(check);
+    Value *endedValue = checkBuilder.CreateCall(endedFunction, {child});
+    Value *isEnded = checkBuilder.CreateICmpNE(endedValue,
+                                               checkBuilder.getInt32(0));
+    // The ended child wrote the code it asked for into its own result cell, so
+    // the caller can hand that code up instead of a cell nobody wrote.
+    Value *childPromise = checkBuilder.CreateCall(
+        coroPromise, {child, checkBuilder.getInt32(kPromiseAlignment),
+                      checkBuilder.getFalse()});
+    Value *childPacked =
+        loadPackedResult(checkBuilder, promiseType, childPromise);
+    checkBuilder.CreateCondBr(isEnded, endedBlock, continuation);
+
+    IRBuilder<> endedBuilder(endedBlock);
+    Value *endedPromise = endedBuilder.CreateCall(
+        coroPromise, {handle, endedBuilder.getInt32(kPromiseAlignment),
+                      endedBuilder.getFalse()});
+    // The caller never returns a value of its own once the child ended, so the
+    // code travels in the caller cell and a chain of callers hands the same
+    // code up to the C caller of the outermost driver.
+    storePackedResult(endedBuilder, promiseType, endedPromise, childPacked);
+    endedBuilder.CreateStore(
+        endedBuilder.getInt32(1),
+        endedBuilder.CreateStructGEP(promiseType, endedPromise, kEndedField));
+    endedBuilder.CreateBr(exitBlock);
+
+    IRBuilder<> valueBuilder(continuation);
+    valueBuilder.SetInsertPoint(continuation, continuation->begin());
+    // The check block does not dominate this one, so the promise is asked for
+    // again here rather than carried across the branch.
+    Value *valuePromise = valueBuilder.CreateCall(
+        coroPromise, {child, valueBuilder.getInt32(kPromiseAlignment),
+                      valueBuilder.getFalse()});
+    Value *packed = loadPackedResult(valueBuilder, promiseType, valuePromise);
+
+    // A void callee has no value to hand back, and the call site continues
+    // without a replacement.
+    if (!call->getType()->isVoidTy()) {
+      Value *result = unpackResult(valueBuilder, packed, call->getType());
+      if (result == nullptr) {
+        return;
+      }
+      call->replaceAllUsesWith(result);
+    }
     call->eraseFromParent();
   }
 
-  bool lowerReturns(Function *coroutine, Value *handle, BasicBlock *exitBlock,
-                    StructType *promiseType, Function *coroPromise) {
+  // A call through a pointer has no single callee, so the site becomes a small
+  // dispatch. Each candidate the pointer can hold gets a trampoline that starts
+  // that candidate's coroutine, stores the child handle in the caller promise
+  // and parks the caller. A pointer outside the set falls through to the
+  // original indirect call, which keeps normal call semantics. The kernel then
+  // sees the child frame like any other and schedules it, so a fork inside the
+  // indirect callee runs in both processes instead of only the child.
+  void insertIndirectDispatch(CallInst *call, Function *coroutine, Value *handle,
+                              StructType *promiseType, Function *coroSave,
+                              Function *coroSuspend, Function *coroPromise,
+                              BasicBlock *exitBlock) {
     LLVMContext &context = module->getContext();
+    Type *pointerType = PointerType::get(context, 0);
     Type *int32Type = Type::getInt32Ty(context);
+    Constant *nullPointer =
+        ConstantPointerNull::get(cast<PointerType>(pointerType));
+
+    SmallVector<Function *, 4> candidates;
+    collectIndirectCandidates(call, candidates);
+    SmallVector<Function *, 4> dispatchable;
+    for (Function *candidate : candidates) {
+      Function *candidateCoroutine = module->getFunction(
+          candidate->getName().str() + kCoroutineSuffix);
+      if (candidateCoroutine != nullptr && !candidateCoroutine->isDeclaration()) {
+        dispatchable.push_back(candidate);
+      }
+    }
+    if (dispatchable.empty()) {
+      return;
+    }
+
+    SmallVector<Value *, 4> arguments;
+    for (Value *argument : call->args()) {
+      arguments.push_back(argument);
+    }
+
+    BasicBlock *block = call->getParent();
+    BasicBlock *fallback = block->splitBasicBlock(call, "indirect.site");
+    BasicBlock *afterCall =
+        fallback->splitBasicBlock(std::next(call->getIterator()), "indirect.after");
+    BasicBlock *dispatch =
+        BasicBlock::Create(context, "indirect.dispatch", coroutine, fallback);
+    block->getTerminator()->eraseFromParent();
+    IRBuilder<> entryBuilder(block);
+    entryBuilder.CreateBr(dispatch);
+
+    Function *endedFunction = module->getFunction(kFrameEnded);
+    if (endedFunction == nullptr) {
+      endedFunction = Function::Create(
+          FunctionType::get(int32Type, {pointerType}, false),
+          GlobalValue::ExternalLinkage, kFrameEnded, module);
+    }
+
+    SmallVector<BasicBlock *, 4> trampolines;
+    for (Function *candidate : dispatchable) {
+      trampolines.push_back(BasicBlock::Create(
+          context, ("indirect." + candidate->getName()).str(), coroutine));
+    }
+    BasicBlock *resume =
+        BasicBlock::Create(context, "child.resume", coroutine);
+    BasicBlock *check = BasicBlock::Create(context, "child.check", coroutine);
+    BasicBlock *value = BasicBlock::Create(context, "child.value", coroutine);
+    BasicBlock *endedBlock =
+        BasicBlock::Create(context, "child.ended", coroutine);
+
+    SmallVector<BasicBlock *, 4> checks;
+    checks.push_back(dispatch);
+    for (unsigned index = 1; index < dispatchable.size(); ++index) {
+      checks.push_back(
+          BasicBlock::Create(context, "indirect.check", coroutine));
+    }
+    Value *target = call->getCalledOperand();
+    for (unsigned index = 0; index < dispatchable.size(); ++index) {
+      BasicBlock *miss =
+          index + 1 < dispatchable.size() ? checks[index + 1] : fallback;
+      Constant *candidatePointer = dispatchable[index];
+      if (candidatePointer->getType() != target->getType()) {
+        candidatePointer =
+            ConstantExpr::getBitCast(candidatePointer, target->getType());
+      }
+      IRBuilder<> checkBuilder(checks[index]);
+      Value *matches = checkBuilder.CreateICmpEQ(target, candidatePointer);
+      checkBuilder.CreateCondBr(matches, trampolines[index], miss);
+    }
+
+    // Every trampoline ends in the same suspend, because the resume point is
+    // the caller frame and the child slot names which candidate was started.
+    for (unsigned index = 0; index < dispatchable.size(); ++index) {
+      Function *candidateCoroutine = module->getFunction(
+          dispatchable[index]->getName().str() + kCoroutineSuffix);
+      IRBuilder<> trampolineBuilder(trampolines[index]);
+      Value *childHandle =
+          trampolineBuilder.CreateCall(candidateCoroutine, arguments);
+      Value *selfPromise = trampolineBuilder.CreateCall(
+          coroPromise,
+          {handle, trampolineBuilder.getInt32(kPromiseAlignment),
+           trampolineBuilder.getFalse()});
+      trampolineBuilder.CreateStore(
+          childHandle,
+          trampolineBuilder.CreateStructGEP(promiseType, selfPromise,
+                                            kChildField));
+      Value *saveToken = trampolineBuilder.CreateCall(coroSave, {handle});
+      Value *state =
+          trampolineBuilder.CreateCall(coroSuspend, {saveToken,
+                                                     trampolineBuilder.getFalse()});
+      SwitchInst *suspendSwitch =
+          trampolineBuilder.CreateSwitch(state, exitBlock, 2);
+      suspendSwitch->addCase(trampolineBuilder.getInt8(0), resume);
+      suspendSwitch->addCase(trampolineBuilder.getInt8(1), exitBlock);
+    }
+
+    IRBuilder<> resumeBuilder(resume);
+    Value *resumePromise = resumeBuilder.CreateCall(
+        coroPromise,
+        {handle, resumeBuilder.getInt32(kPromiseAlignment),
+         resumeBuilder.getFalse()});
+    Value *childSlot = resumeBuilder.CreateStructGEP(promiseType, resumePromise,
+                                                     kChildField);
+    Value *child = resumeBuilder.CreateLoad(pointerType, childSlot);
+    resumeBuilder.CreateStore(nullPointer, childSlot);
+    Value *hasChild = resumeBuilder.CreateICmpNE(child, nullPointer);
+    resumeBuilder.CreateCondBr(hasChild, check, value);
+
+    IRBuilder<> checkBuilder(check);
+    Value *endedValue = checkBuilder.CreateCall(endedFunction, {child});
+    Value *isEnded =
+        checkBuilder.CreateICmpNE(endedValue, checkBuilder.getInt32(0));
+    Value *childPromise = checkBuilder.CreateCall(
+        coroPromise,
+        {child, checkBuilder.getInt32(kPromiseAlignment),
+         checkBuilder.getFalse()});
+    Value *childPacked =
+        loadPackedResult(checkBuilder, promiseType, childPromise);
+    checkBuilder.CreateCondBr(isEnded, endedBlock, value);
+
+    IRBuilder<> endedBuilder(endedBlock);
+    Value *endedPromise = endedBuilder.CreateCall(
+        coroPromise,
+        {handle, endedBuilder.getInt32(kPromiseAlignment),
+         endedBuilder.getFalse()});
+    storePackedResult(endedBuilder, promiseType, endedPromise, childPacked);
+    endedBuilder.CreateStore(
+        endedBuilder.getInt32(1),
+        endedBuilder.CreateStructGEP(promiseType, endedPromise, kEndedField));
+    endedBuilder.CreateBr(exitBlock);
+
+    IRBuilder<> valueBuilder(value);
+    Value *valuePromise = valueBuilder.CreateCall(
+        coroPromise,
+        {child, valueBuilder.getInt32(kPromiseAlignment),
+         valueBuilder.getFalse()});
+    Value *packed = loadPackedResult(valueBuilder, promiseType, valuePromise);
+    if (call->getType()->isVoidTy()) {
+      valueBuilder.CreateBr(afterCall);
+      return;
+    }
+    Value *result = unpackResult(valueBuilder, packed, call->getType());
+    if (result == nullptr) {
+      valueBuilder.CreateBr(afterCall);
+      return;
+    }
+    valueBuilder.CreateBr(afterCall);
+    PHINode *resultPhi =
+        PHINode::Create(call->getType(), 2, "indirect.result",
+                        afterCall->begin());
+    call->replaceAllUsesWith(resultPhi);
+    resultPhi->addIncoming(result, value);
+    resultPhi->addIncoming(call, fallback);
+  }
+
+  bool lowerReturns(Function *coroutine, Value *handle, BasicBlock *exitBlock,
+                    StructType *promiseType, Function *coroPromise,
+                    Type *returnType) {
+    LLVMContext &context = module->getContext();
 
     SmallVector<ReturnInst *, 8> returns;
     for (Instruction &instruction : instructions(*coroutine)) {
@@ -1254,19 +2139,32 @@ private:
       returns.push_back(returnInst);
     }
     if (returns.empty()) {
-      return false;
+      // A body that ends in a noreturn call has no return instruction at all,
+      // which is the shape of a helper that only calls exit. The frame reports
+      // done never, and the kernel ends the process on the exit request, so
+      // there is nothing to lower here.
+      return true;
     }
 
     BasicBlock *returnBlock =
         BasicBlock::Create(context, "coro.return", coroutine);
-    PHINode *resultPhi = PHINode::Create(
-        int32Type, returns.size(), "forkable.result", returnBlock);
+    PHINode *resultPhi = nullptr;
+    if (!returnType->isVoidTy()) {
+      resultPhi = PHINode::Create(returnType, returns.size(),
+                                  "forkable.result", returnBlock);
+    }
     for (ReturnInst *returnInst : returns) {
       Value *value = returnInst->getReturnValue();
-      if (value == nullptr || !value->getType()->isIntegerTy(32)) {
-        return false;
+      if (returnType->isVoidTy()) {
+        if (value != nullptr) {
+          return false;
+        }
+      } else {
+        if (value == nullptr || value->getType() != returnType) {
+          return false;
+        }
+        resultPhi->addIncoming(value, returnInst->getParent());
       }
-      resultPhi->addIncoming(value, returnInst->getParent());
       IRBuilder<> returnBuilder(returnInst);
       returnBuilder.CreateBr(returnBlock);
       returnInst->eraseFromParent();
@@ -1279,8 +2177,13 @@ private:
         {handle, builder.getInt32(kPromiseAlignment), builder.getFalse()});
     builder.CreateStore(builder.getInt32(1),
                         builder.CreateStructGEP(promiseType, promise, 0));
-    builder.CreateStore(resultPhi,
-                        builder.CreateStructGEP(promiseType, promise, 1));
+    if (resultPhi != nullptr) {
+      Value *packed = packResult(builder, resultPhi);
+      if (packed == nullptr) {
+        return false;
+      }
+      storePackedResult(builder, promiseType, promise, packed);
+    }
     builder.CreateBr(exitBlock);
     return true;
   }
@@ -1288,7 +2191,8 @@ private:
   bool addDriver(Function &function, Function *coroutine) {
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
-    Type *int32Type = Type::getInt32Ty(context);
+    Type *int64Type = Type::getInt64Ty(context);
+    Type *returnType = function.getReturnType();
 
     if (module->getFunction(coroutine->getName().str() + ".resume") == nullptr) {
       errs() << "[forkable-coro] missing resume for " << coroutine->getName()
@@ -1304,12 +2208,30 @@ private:
     }
     Value *handle = builder.CreateCall(coroutine, arguments);
     FunctionCallee drive = module->getOrInsertFunction(
-        kDriveHelper, int32Type, pointerType);
-    Value *result = builder.CreateCall(drive, {handle});
-    builder.CreateRet(result);
+        kDriveHelper, int64Type, pointerType);
+    Value *packed = builder.CreateCall(drive, {handle});
+    if (returnType->isVoidTy()) {
+      builder.CreateRetVoid();
+    } else {
+      Value *result = unpackResult(builder, packed, returnType);
+      if (result == nullptr) {
+        return false;
+      }
+      builder.CreateRet(result);
+    }
 
     errs() << "[forkable-coro] driver " << function.getName() << "\n";
     return true;
+  }
+
+  template <typename Builder = PassBuilder>
+  static PassBuilder makePassBuilder(LLVMContext &context, std::true_type) {
+    return Builder(context);
+  }
+
+  template <typename Builder = PassBuilder>
+  static PassBuilder makePassBuilder(LLVMContext &, std::false_type) {
+    return Builder();
   }
 
   void runCoroutinePipeline() {
@@ -1318,7 +2240,13 @@ private:
     CGSCCAnalysisManager cgsccAnalyses;
     ModuleAnalysisManager moduleAnalyses;
 
-    PassBuilder passBuilder(module->getContext());
+    // The pipeline needs no target machine, and the two LLVM trees in use take
+    // different first arguments, the target machine here and the context in the
+    // tree the archive line builds. The constructor the headers provide is the
+    // one the pass calls.
+    PassBuilder passBuilder =
+        makePassBuilder(module->getContext(),
+                        std::is_constructible<PassBuilder, LLVMContext &>{});
     passBuilder.registerModuleAnalyses(moduleAnalyses);
     passBuilder.registerCGSCCAnalyses(cgsccAnalyses);
     passBuilder.registerFunctionAnalyses(functionAnalyses);
@@ -1344,8 +2272,7 @@ private:
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
     Type *int32Type = Type::getInt32Ty(context);
-    StructType *promiseType = StructType::get(
-        context, {int32Type, int32Type, pointerType, pointerType});
+    StructType *promiseType = getPromiseType(context);
     Function *coroPromise = getIntrinsic(Intrinsic::coro_promise);
     Function *coroResume = getIntrinsic(Intrinsic::coro_resume);
 
@@ -1382,7 +2309,9 @@ private:
     const struct {
       const char *name;
       unsigned field;
-    } accessors[] = {{"forkable_frame_done", 0}, {"forkable_frame_result", 1}};
+    } accessors[] = {{"forkable_frame_done", 0},
+                     {"forkable_frame_result", 1},
+                     {kFrameEnded, kEndedField}};
     for (const auto &accessor : accessors) {
       Function *accessorFunction = module->getFunction(accessor.name);
       if (accessorFunction == nullptr) {
@@ -1402,6 +2331,26 @@ private:
       builder.CreateRet(builder.CreateLoad(int32Type, slot));
     }
 
+    // The accessors above narrow to the low half on the way out, which is all
+    // an i32 return needs and less than an i64 or a double return carries. This
+    // one hands the whole packed word back, so the caller decides where the
+    // narrowing happens.
+    Type *int64Type = Type::getInt64Ty(context);
+    Function *wideFunction = module->getFunction(kFrameResultWide);
+    if (wideFunction == nullptr) {
+      wideFunction = Function::Create(
+          FunctionType::get(int64Type, {pointerType}, false),
+          GlobalValue::ExternalLinkage, kFrameResultWide, module);
+    }
+    if (wideFunction->isDeclaration()) {
+      wideFunction->getArg(0)->setName("frame");
+      BasicBlock *entry = BasicBlock::Create(context, "entry", wideFunction);
+      IRBuilder<> builder(entry);
+      Value *promise =
+          builder.CreateCall(promiseFunction, {wideFunction->getArg(0)});
+      builder.CreateRet(loadPackedResult(builder, promiseType, promise));
+    }
+
     Function *childFunction = module->getFunction("forkable_frame_child");
     if (childFunction == nullptr) {
       childFunction = Function::Create(
@@ -1414,7 +2363,7 @@ private:
       IRBuilder<> builder(entry);
       Value *promise =
           builder.CreateCall(promiseFunction, {childFunction->getArg(0)});
-      Value *slot = builder.CreateStructGEP(promiseType, promise, 2);
+      Value *slot = builder.CreateStructGEP(promiseType, promise, kChildField);
       builder.CreateRet(builder.CreateLoad(pointerType, slot));
     }
   }
@@ -1427,23 +2376,25 @@ private:
   void emitDriveHelper() {
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
-    Type *int32Type = Type::getInt32Ty(context);
+    Type *int64Type = Type::getInt64Ty(context);
 
     Function *drive = module->getFunction(kDriveHelper);
     if (drive == nullptr) {
       drive = Function::Create(
-          FunctionType::get(int32Type, {pointerType}, false),
+          FunctionType::get(int64Type, {pointerType}, false),
           GlobalValue::ExternalLinkage, kDriveHelper, module);
     }
     if (!drive->isDeclaration()) {
       return;
     }
     Function *doneFunction = module->getFunction("forkable_frame_done");
-    Function *resultFunction = module->getFunction("forkable_frame_result");
+    Function *endedFunction = module->getFunction("forkable_frame_ended");
+    Function *promiseFunction = module->getFunction("forkable_frame_promise");
     Function *childFunction = module->getFunction("forkable_frame_child");
     Function *resumeFunction = module->getFunction("forkable_frame_resume");
-    if (doneFunction == nullptr || resultFunction == nullptr ||
-        childFunction == nullptr || resumeFunction == nullptr) {
+    if (doneFunction == nullptr || endedFunction == nullptr ||
+        promiseFunction == nullptr || childFunction == nullptr ||
+        resumeFunction == nullptr) {
       return;
     }
 
@@ -1460,8 +2411,14 @@ private:
 
     IRBuilder<> loopBuilder(loop);
     Value *done = loopBuilder.CreateCall(doneFunction, {frame});
-    Value *finished =
-        loopBuilder.CreateICmpNE(done, loopBuilder.getInt32(0));
+    Value *ended = loopBuilder.CreateCall(endedFunction, {frame});
+    // A frame that parked on the exit suspend has ended and will never store
+    // done, so the marker is the second half of the stop condition. Watching
+    // for a turn without progress is not enough, because a marker suspend that
+    // parks the frame again also makes no progress and has to be resumed.
+    Value *finished = loopBuilder.CreateOr(
+        loopBuilder.CreateICmpNE(done, loopBuilder.getInt32(0)),
+        loopBuilder.CreateICmpNE(ended, loopBuilder.getInt32(0)));
     loopBuilder.CreateCondBr(finished, finish, step);
 
     IRBuilder<> stepBuilder(step);
@@ -1479,8 +2436,11 @@ private:
     resumeBuilder.CreateBr(loop);
 
     IRBuilder<> finishBuilder(finish);
-    Value *result = finishBuilder.CreateCall(resultFunction, {frame});
-    finishBuilder.CreateRet(result);
+    Value *promise =
+        finishBuilder.CreateCall(promiseFunction, {frame});
+    Value *packed =
+        loadPackedResult(finishBuilder, getPromiseType(context), promise);
+    finishBuilder.CreateRet(packed);
   }
 
   // Every mutable global outside the kernel belongs to one process. The kernel

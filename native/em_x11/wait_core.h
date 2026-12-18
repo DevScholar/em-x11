@@ -67,6 +67,13 @@ typedef int (*EmX11WaitService)(void* context);
  * unless the caller overrides event_budget. */
 #define EM_X11_WAIT_DEFAULT_EVENT_BUDGET 8
 
+/* Sentinel for an endless wait whose suspension a producer can end. The
+ * wait is armed once with no timeout, em_x11_wait_wake() resolves it, and
+ * the core never wakes on its own to re-probe. A host suspension that
+ * cannot be woken keeps the deadline intervals instead, because nothing
+ * else could end it. */
+#define EM_X11_WAIT_EVENT_ONLY (-1)
+
 typedef struct {
   EmX11WaitProbe probe;
   void* context;
@@ -111,19 +118,64 @@ bool em_x11_wait_backend_is_sync(void);
 /* Replace emscripten_sleep with a host-supplied suspension point. The
  * pyodide-tk side module and tcldide both install one that awaits the
  * main module's asyncio loop. Cleared by passing NULL. No effect in a
- * build without JSPI, where nothing suspends. */
+ * build without JSPI, where nothing suspends.
+ *
+ * The callback receives EM_X11_WAIT_EVENT_ONLY for an endless wait. The
+ * host then suspends with no timer and resolves when
+ * em_x11_wait_wake() runs, so it has to publish a resolver in
+ * globalThis.emX11WakeWaiters. A host that ignores the sentinel and arms
+ * a timer still works, it only polls. */
 typedef void (*EmX11WaitYield)(int ms);
 void em_x11_wait_set_yield(EmX11WaitYield fn);
+
+/* Declare that the host suspension installed above publishes a resolver
+ * in globalThis.emX11WakeWaiters. It defaults to true because the yield
+ * replaces the library sleep the wake path already knows. A host that
+ * cannot be woken calls this with false and keeps the deadline interval
+ * on an endless wait, since nothing else could end it. */
+void em_x11_wait_set_host_wakeable(bool wakeable);
 
 double em_x11_wait_now_ms(void);
 unsigned int em_x11_wait_interval_ms(double remaining_ms);
 
 EmX11WaitStatus em_x11_wait(const EmX11WaitSpec* spec);
 
+/* Same wait without pushing a loop frame. A queued evaluation retries on
+ * its own JS stack above the evaluation that owns the interpreter, and
+ * that owner pops its frame from a different stack. An extra blocking
+ * frame on top would make the pop take the wrong entry, so a waiter that
+ * does not dispatch passes through here. The probe must not consume the
+ * event it observes. */
+EmX11WaitStatus em_x11_wait_unframed(const EmX11WaitSpec* spec);
+
 /* Round statistics of the most recent em_x11_wait call, for logging a
  * nested loop that keeps servicing events without making progress. Both
  * reset when a wait starts and stay zero in a build without JSPI. */
 unsigned int em_x11_wait_round_count(void);
 unsigned int em_x11_wait_max_round_events(void);
+
+/* Ends the current suspension as soon as the suspended stack can resume.
+ * Call it from every producer that makes a wait's probe true: the event
+ * queue push, a window destroy and a pending signal. Without the call the
+ * waiter still notices the change, but only when its current interval
+ * expires, which is what made a blocked client wake 200 times a second
+ * for nothing.
+ *
+ * Safe to call with no waiter. The signal is remembered until the next
+ * probe, so a producer that runs between the probe and the suspension
+ * cannot lose the wakeup, and several producers that signal before the
+ * waiter resumes merge into one wakeup.
+ *
+ * A no-op in a build without JSPI. In a side module the call still runs:
+ * it resolves every resolver registered in globalThis.emX11WakeWaiters.
+ * A host that mounts such a module has to register its own sleep there
+ * for the wake to end that sleep early. */
+void em_x11_wait_wake(void);
+
+/* Producer signals seen by the most recent wait, and how many of them
+ * merged into a wakeup that was already pending. Both are diagnostics for
+ * a probe or a log line; they reset when a wait starts. */
+unsigned int em_x11_wait_wake_count(void);
+unsigned int em_x11_wait_merged_count(void);
 
 #endif /* EM_X11_WAIT_CORE_H */

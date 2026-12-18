@@ -19,25 +19,20 @@ emcc -emit-llvm -c "$HERE/indirect.c" -o "$BUILD/indirect.bc"
 emcc -emit-llvm -c "$HERE/toy_alloc.c" -o "$BUILD/alloc.bc"
 "$LLVM_LINK" "$BUILD/indirect.bc" "$BUILD/alloc.bc" -o "$BUILD/merged.bc"
 
-echo "step 1: strict mode must reject the indirect site"
-set +e
+echo "step 1: strict mode must build the dispatch over the candidate table"
 "$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize \
-  "$BUILD/merged.bc" -o "$BUILD/strict.bc" > "$BUILD/strict.log" 2>&1
-STRICT_STATUS=$?
-set -e
-cat "$BUILD/strict.log" | head -4
-if [ "$STRICT_STATUS" -eq 0 ]; then
-  echo "FAIL strict mode accepted an indirect call to a suspendable function"
+  "$BUILD/merged.bc" -o "$BUILD/transformed.bc" > "$BUILD/transformed.log" 2>&1
+"$LLVM_BIN/llvm-dis" "$BUILD/transformed.bc" -o "$BUILD/transformed.ll"
+grep -q '@table_leaf.coro' "$BUILD/transformed.ll"
+grep -q '@table_leaf' "$BUILD/transformed.ll"
+grep -q '@table_plain' "$BUILD/transformed.ll"
+if grep -q 'bounded ' "$BUILD/transformed.log"; then
+  echo "FAIL strict mode left the indirect site bounded"
   exit 1
 fi
-grep -q 'indirect call may reach suspendable' "$BUILD/strict.log"
+grep -q '@forkable_suspendable_table' "$BUILD/transformed.ll"
+grep -q '@forkable_suspendable_flags' "$BUILD/transformed.ll"
 
-echo "step 2: bounded mode must build and run"
-"$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize-bounded \
-  "$BUILD/merged.bc" -o "$BUILD/bounded.bc"
-"$LLVM_BIN/llvm-dis" "$BUILD/bounded.bc" -o "$BUILD/bounded.ll"
-grep -q '@forkable_suspendable_table' "$BUILD/bounded.ll"
-grep -q '@forkable_suspendable_flags' "$BUILD/bounded.ll"
-
-"$WASM_LD" --no-entry --export-all "$BUILD/bounded.bc" -o "$BUILD/indirect.wasm"
+echo "step 2: the strict module must run both targets"
+"$WASM_LD" --no-entry --export-all "$BUILD/transformed.bc" -o "$BUILD/indirect.wasm"
 node "$HERE/check_indirect.mjs" "$BUILD/indirect.wasm"

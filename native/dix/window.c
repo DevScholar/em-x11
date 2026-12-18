@@ -370,6 +370,10 @@ int XDestroyWindow(Display* display, Window w) {
 
   win->in_use = false;
   em_x11_js_window_destroy(w);
+  /* em_x11_wait_for_window_gone probes this flag. A host awaiting a
+   * dialog from its own stack is suspended, so it needs the signal to
+   * return on the turn the dialog closes rather than on its next round. */
+  em_x11_wait_wake();
   return 1;
 }
 

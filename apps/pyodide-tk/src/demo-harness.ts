@@ -18,6 +18,7 @@ import { createDomTextInputBridge } from '@emX11/index.js';
 import type {
   WorkerInboundMessage,
   WorkerOutboundMessage,
+  PollLossMessage,
 } from './worker-protocol.js';
 
 export interface RunDemoOptions {
@@ -45,6 +46,88 @@ export interface DemoHandle {
   worker: Worker;
 }
 
+/* Latest poll byte loss reading. The page mirrors it into the panel
+ * below and onto globalThis for a driver that wants the raw numbers. */
+interface PollLossState {
+  bytes: number;
+  micros: number;
+  maxMicros: number;
+  samples: number;
+  resets: number;
+  at: number;
+}
+
+/* Build the panel that reports the side module's poll byte loss. A side
+ * module links no read wrapper, so a readiness probe drops the byte it
+ * consumed; the library counts every drop and the probe time. Showing
+ * the counters next to the canvas makes the loss observable while a
+ * dialog is open, and the reset control starts a measurement window. */
+function buildPollLossPanel(
+  send: (msg: WorkerInboundMessage) => void,
+): void {
+  const panel = document.createElement('section');
+  panel.id = 'poll-loss';
+  panel.setAttribute('aria-label', 'Poll byte loss');
+
+  const title = document.createElement('h2');
+  title.textContent = 'Poll byte loss';
+  panel.appendChild(title);
+
+  const detail = document.createElement('p');
+  detail.id = 'poll-loss-detail';
+  detail.textContent = 'waiting for the first sample';
+  panel.appendChild(detail);
+
+  const button = document.createElement('button');
+  button.id = 'poll-loss-reset';
+  button.type = 'button';
+  button.textContent = 'Reset counters';
+  button.addEventListener('click', () => send({ type: 'pollLossReset' }));
+  panel.appendChild(button);
+
+  const field = (id: string): HTMLElement => {
+    const value = document.createElement('span');
+    value.id = id;
+    value.textContent = '0';
+    return value;
+  };
+  const bytes = field('poll-loss-bytes');
+  const total = field('poll-loss-total');
+  const worst = field('poll-loss-max');
+  const samples = field('poll-loss-samples');
+  detail.append(
+    'dropped ', bytes, ' bytes, probe time ', total, ' us, worst ', worst,
+    ' us, samples ', samples,
+  );
+
+  const canvas = document.getElementById('canvas');
+  if (canvas && canvas.parentNode === document.body) {
+    document.body.insertBefore(panel, canvas);
+  } else {
+    document.body.appendChild(panel);
+  }
+}
+
+function applyPollLoss(
+  msg: PollLossMessage,
+  state: PollLossState,
+): void {
+  state.bytes = msg.bytes;
+  state.micros = msg.micros;
+  state.maxMicros = msg.maxMicros;
+  state.samples = msg.sample;
+  state.at = performance.now();
+  if (msg.reset) state.resets += 1;
+  const set = (id: string, text: string): void => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = text;
+  };
+  set('poll-loss-bytes', String(msg.bytes));
+  set('poll-loss-total', msg.micros.toFixed(1));
+  set('poll-loss-max', msg.maxMicros.toFixed(1));
+  set('poll-loss-samples', String(msg.sample));
+}
+
 export function runDemo(opts: RunDemoOptions): DemoHandle {
   const logId = opts.logId ?? 'log';
 
@@ -66,6 +149,12 @@ export function runDemo(opts: RunDemoOptions): DemoHandle {
 
   const surface = canvas.transferControlToOffscreen();
 
+  const pollLoss: PollLossState = {
+    bytes: 0, micros: 0, maxMicros: 0, samples: 0, resets: 0, at: 0,
+  };
+  (globalThis as Record<string, unknown>).__pyodideTkPollLoss = pollLoss;
+  buildPollLossPanel((msg) => send(msg));
+
   const worker = new Worker(new URL('./worker.ts', import.meta.url), {
     type: 'module',
     name: 'pyodide-tk',
@@ -78,10 +167,12 @@ export function runDemo(opts: RunDemoOptions): DemoHandle {
    * keeps pumping Tcl in the background. */
   const ac = new AbortController();
   const { signal } = ac;
+  let sampleTimer = 0;
   let stopped = false;
   function stop(): void {
     if (stopped) return;
     stopped = true;
+    if (sampleTimer) clearInterval(sampleTimer);
     ac.abort();
     worker.terminate();
   }
@@ -151,6 +242,9 @@ export function runDemo(opts: RunDemoOptions): DemoHandle {
         globalThis.dispatchEvent(new CustomEvent('pyodide-tk-demo-state', { detail: msg.json }));
         break;
       }
+      case 'pollLoss':
+        applyPollLoss(msg, pollLoss);
+        break;
     }
   }, { signal });
 
@@ -175,6 +269,13 @@ export function runDemo(opts: RunDemoOptions): DemoHandle {
     demoCode: opts.pythonCode,
   };
   worker.postMessage(initMsg, [surface]);
+
+  /* Sample the counters while the page is up. The last reading stays
+   * on screen while a dialog holds the worker, so the panel keeps
+   * showing what the side module recorded before the suspension. */
+  sampleTimer = window.setInterval(() => {
+    if (!stopped) send({ type: 'pollLossSample' });
+  }, 250);
 
   // --- input relay --------------------------------------------------------
 

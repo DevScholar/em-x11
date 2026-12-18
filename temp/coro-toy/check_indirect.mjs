@@ -17,4 +17,4 @@ if (viaTable !== 21 || viaPlain !== 15 || viaDirect !== 21) {
   console.error("FAIL unexpected values");
   process.exit(1);
 }
-console.log("PASS bounded indirect calls and direct trampolines agree");
+console.log("PASS indirect dispatch and direct trampolines agree");

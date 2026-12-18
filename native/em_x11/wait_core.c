@@ -67,9 +67,17 @@ bool em_x11_loop_enter(EmX11LoopKind kind) {
 }
 
 void em_x11_loop_leave(void) {
-  if (g_loop_depth > 0)
+  bool released_eval = false;
+  if (g_loop_depth > 0) {
+    released_eval = g_loop_stack[g_loop_depth - 1] == EM_X11_LOOP_EVAL;
     g_loop_depth--;
+  }
   g_loop_stack[g_loop_depth] = EM_X11_LOOP_NONE;
+  /* An evaluation frees the interpreter on this turn, and a queued
+   * evaluation waits on exactly that. Waking here is what turns its retry
+   * from a sleep into an event. */
+  if (released_eval)
+    em_x11_wait_wake();
 }
 
 EmX11LoopKind em_x11_loop_kind(void) {
@@ -112,7 +120,9 @@ unsigned int em_x11_wait_interval_ms(double remaining_ms) {
   /* A negative remaining means "no deadline". The intervals keep the
    * wakeup rate at or below 1 kHz while the deadline is far away, and
    * tighten as it approaches so a short timeout is not overshot by a
-   * whole scheduler tick. */
+   * whole scheduler tick. A wake-capable endless wait does not use this
+   * table at all; it keeps 5 as the interval for the one host shape that
+   * cannot be woken. */
   if (remaining_ms < 0.0)
     return 5;
   if (remaining_ms > 50.0)
@@ -135,6 +145,9 @@ bool em_x11_wait_backend_is_sync(void) { return EM_X11_HAVE_JSPI != 0; }
  * stored only in that build. */
 #if EM_X11_HAVE_JSPI
 static EmX11WaitYield g_wait_yield;
+/* A yield that replaces the library sleep keeps the library's wake
+ * contract unless the host explicitly says it cannot be woken. */
+static bool g_host_wakeable = true;
 #endif
 
 void em_x11_wait_set_yield(EmX11WaitYield fn) {
@@ -142,6 +155,14 @@ void em_x11_wait_set_yield(EmX11WaitYield fn) {
   g_wait_yield = fn;
 #else
   (void)fn;
+#endif
+}
+
+void em_x11_wait_set_host_wakeable(bool wakeable) {
+#if EM_X11_HAVE_JSPI
+  g_host_wakeable = wakeable;
+#else
+  (void)wakeable;
 #endif
 }
 
@@ -174,6 +195,65 @@ static void report_missing_backend(void) {
 static unsigned int g_round_count;
 static unsigned int g_max_round_events;
 
+/* ---- wake slot ---------------------------------------------------------
+ *
+ * A wait that suspends leaves the browser free to run the code that makes
+ * its probe true. That producer calls em_x11_wait_wake(), which resolves
+ * every live suspension instead of letting it run to a deadline, so a
+ * wait with no timer still returns on the same turn an event lands.
+ *
+ * The slot is a list rather than a single resolver because two waits can
+ * be live at once. A Tk client blocked in its notifier and a host awaiting
+ * the same dialog from its own stack are both suspended, and both have to
+ * re-probe when an event arrives, or one of them keeps a stale answer. A
+ * wake is broadcast for that reason. */
+
+#if !defined(EM_X11_SIDE_MODULE)
+EM_ASYNC_JS(int, em_x11_js_wait_wakeable, (int ms), {
+  return await new Promise(function (resolve) {
+    var waiters =
+      globalThis['emX11WakeWaiters'] || (globalThis['emX11WakeWaiters'] = []);
+    var entry = null;
+    var timer = 0;
+    function drop() {
+      var at = waiters.indexOf(entry);
+      if (at >= 0) waiters.splice(at, 1);
+    }
+    /* A negative interval means the suspension has no timer. Only the
+     * wake path resolves it, which is what an endless idle wait needs. */
+    if (ms >= 0) {
+      timer = setTimeout(function () {
+        drop();
+        resolve(0);
+      }, ms);
+    }
+    entry = function (woken) {
+      if (timer) clearTimeout(timer);
+      drop();
+      resolve(woken);
+    };
+    waiters.push(entry);
+  });
+});
+#endif
+
+/* Synchronous on purpose. A side module cannot import the async sleep, but
+ * Emscripten's dynamic loader does register the EM_JS body the module
+ * carries, so this call resolves. A host whose own sleep registers its
+ * resolver in the same table gets woken through it, which is what lets a
+ * side module end a suspension instead of sleeping out the interval. */
+EM_JS(int, em_x11_js_wait_wake, (void), {
+  var waiters = globalThis['emX11WakeWaiters'];
+  if (!waiters || waiters.length === 0) return 0;
+  var live = waiters.slice();
+  for (var i = 0; i < live.length; i++) live[i](1);
+  return live.length;
+});
+
+static unsigned int g_wake_calls;
+static unsigned int g_wake_merged;
+static bool g_wake_pending;
+
 /* Services at most `event_budget` queued events and reports how many it
  * handled. The cap lives here rather than in the service so that a
  * greedy dispatcher cannot keep the probe from running: whatever the
@@ -193,24 +273,47 @@ static unsigned int service_round(const EmX11WaitSpec* spec) {
   return handled;
 }
 
-/* Suspends the wasm stack between probes. Only reached from em_x11_wait,
- * which already owns a loop frame, so the depth stays constant across
- * the suspension and the outer pump gate stays closed. */
+/* An endless wait that a producer can end arms the suspension once and
+ * lets em_x11_wait_wake() end it. There is no interval to back off and no
+ * poll to run while idle: the wake is the only thing that resumes the
+ * stack. A wait with a deadline keeps the interval table, because the
+ * deadline has to be observed even when nothing signals.
+ *
+ * A host suspension that is not registered in the wake table keeps the
+ * table on an endless wait too. Nothing else could end it, so a fixed
+ * interval is the only correct choice there. */
 static EmX11WaitStatus suspend_until_ready(const EmX11WaitSpec* spec) {
   bool infinite = spec->timeout_ms < 0;
   double deadline =
     infinite ? 0.0 : em_x11_wait_now_ms() + (double)spec->timeout_ms;
+  bool host_suspends = g_wait_yield != NULL;
 
   for (;;) {
     double remaining = infinite ? -1.0 : deadline - em_x11_wait_now_ms();
-    unsigned int interval = em_x11_wait_interval_ms(remaining);
+    int interval = (int)em_x11_wait_interval_ms(remaining);
     if (interval == 0)
       return EM_X11_WAIT_TIMEOUT;
 
-    if (g_wait_yield)
-      g_wait_yield((int)interval);
-    else
+    /* Only a suspension the wake path can reach may drop its timer. */
+    if (infinite && (!host_suspends || g_host_wakeable))
+      interval = EM_X11_WAIT_EVENT_ONLY;
+
+    if (g_wake_pending) {
+      /* A producer signalled after the previous probe. Probing now is both
+       * cheaper and sooner than sleeping out an interval. */
+      g_wake_pending = false;
+    } else if (host_suspends) {
+      g_wait_yield(interval);
+    } else {
+#if defined(EM_X11_SIDE_MODULE)
+      /* The host owns this sleep. A host that registers the sleep's
+       * resolver in globalThis.emX11WakeWaiters makes the wake below end
+       * it early; one that does not leaves the interval in charge. */
       emscripten_sleep(interval);
+#else
+      em_x11_js_wait_wakeable(interval);
+#endif
+    }
 
     /* Signal handlers fire at cooperative points, so a SIGALRM timer
      * callback installed by Tcl runs here even when the caller is stuck
@@ -223,6 +326,10 @@ static EmX11WaitStatus suspend_until_ready(const EmX11WaitSpec* spec) {
      * condition is still observed on every wakeup. */
     service_round(spec);
     g_round_count++;
+
+    /* Cleared before the probe: a producer that runs after this point
+     * sets the flag again and is honoured on the next round. */
+    g_wake_pending = false;
 
     if (spec->probe(spec->context))
       return EM_X11_WAIT_READY;
@@ -248,6 +355,64 @@ unsigned int em_x11_wait_max_round_events(void) {
 #endif
 }
 
+void em_x11_wait_wake(void) {
+#if EM_X11_HAVE_JSPI
+  g_wake_calls++;
+  if (g_wake_pending)
+    g_wake_merged++;
+  g_wake_pending = true;
+  em_x11_js_wait_wake();
+#endif
+}
+
+unsigned int em_x11_wait_wake_count(void) {
+#if EM_X11_HAVE_JSPI
+  return g_wake_calls;
+#else
+  return 0;
+#endif
+}
+
+unsigned int em_x11_wait_merged_count(void) {
+#if EM_X11_HAVE_JSPI
+  return g_wake_merged;
+#else
+  return 0;
+#endif
+}
+
+/* The wait body without a loop frame. A caller that does not own the
+ * event stream uses it so the frame stack keeps describing the stack that
+ * is actually dispatching. A suspended owner pops its own frame from a
+ * different JS stack, so an extra frame on top would make that pop take
+ * the wrong entry. */
+static EmX11WaitStatus run_wait(const EmX11WaitSpec* spec) {
+#if EM_X11_HAVE_JSPI
+  g_round_count = 0;
+  g_max_round_events = 0;
+  g_wake_calls = 0;
+  g_wake_merged = 0;
+  g_wake_pending = false;
+#endif
+
+  if (spec->probe(spec->context))
+    return EM_X11_WAIT_READY;
+  if (spec->timeout_ms == 0)
+    return EM_X11_WAIT_TIMEOUT;
+#if EM_X11_HAVE_JSPI
+  return suspend_until_ready(spec);
+#else
+  report_missing_backend();
+  return EM_X11_WAIT_SUSPEND;
+#endif
+}
+
+EmX11WaitStatus em_x11_wait_unframed(const EmX11WaitSpec* spec) {
+  if (!spec || !spec->probe)
+    return EM_X11_WAIT_TIMEOUT;
+  return run_wait(spec);
+}
+
 EmX11WaitStatus em_x11_wait(const EmX11WaitSpec* spec) {
   if (!spec || !spec->probe)
     return EM_X11_WAIT_TIMEOUT;
@@ -255,23 +420,7 @@ EmX11WaitStatus em_x11_wait(const EmX11WaitSpec* spec) {
   if (!em_x11_loop_enter(EM_X11_LOOP_BLOCKING))
     return EM_X11_WAIT_REFUSED;
 
-#if EM_X11_HAVE_JSPI
-  g_round_count = 0;
-  g_max_round_events = 0;
-#endif
-
-  EmX11WaitStatus status = EM_X11_WAIT_TIMEOUT;
-  if (spec->probe(spec->context)) {
-    status = EM_X11_WAIT_READY;
-  } else if (spec->timeout_ms != 0) {
-#if EM_X11_HAVE_JSPI
-    status = suspend_until_ready(spec);
-#else
-    report_missing_backend();
-    status = EM_X11_WAIT_SUSPEND;
-#endif
-  }
-
+  EmX11WaitStatus status = run_wait(spec);
   em_x11_loop_leave();
   return status;
 }

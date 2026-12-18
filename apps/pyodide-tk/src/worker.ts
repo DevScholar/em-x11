@@ -30,6 +30,44 @@ import type {
 
 const ctx: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
 
+/* Wake table for the side module's wait core. em_x11_wait_wake() runs
+ * em_x11_js_wait_wake(), which resolves every entry here, so a sleep
+ * registered below ends on the producer signal instead of its timeout.
+ * The host declares the table to the wait core through
+ * em_x11_poll_set_host_wakeable(), which is what lets an endless wait
+ * back off instead of waking every 5 ms. */
+type WakeEntry = (woken: number) => void;
+const wakeWaiters: WakeEntry[] = [];
+(globalThis as Record<string, unknown>).emX11WakeWaiters = wakeWaiters;
+
+function waitInterval(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    let entry: WakeEntry | null = null;
+    const drop = (): void => {
+      if (!entry) return;
+      const at = wakeWaiters.indexOf(entry);
+      if (at >= 0) wakeWaiters.splice(at, 1);
+      entry = null;
+    };
+    /* A negative interval is the wait core's event-only sentinel: the
+     * suspension has no timer and only a producer wake resolves it. */
+    const timer =
+      ms >= 0
+        ? setTimeout(() => {
+            drop();
+            resolve();
+          }, ms)
+        : null;
+    entry = () => {
+      if (timer !== null) clearTimeout(timer);
+      drop();
+      resolve();
+    };
+    wakeWaiters.push(entry);
+  });
+}
+(globalThis as Record<string, unknown>).__emX11WaitInterval = waitInterval;
+
 function post(msg: WorkerOutboundMessage, transfer?: Transferable[]): void {
   if (transfer && transfer.length) ctx.postMessage(msg, transfer);
   else ctx.postMessage(msg);
@@ -41,6 +79,33 @@ function logToMain(line: string): void {
 
 let emX11: EmX11 | null = null;
 let booted = false;
+
+/* Poll byte loss counters of libem_x11_libc_override. Bound once the
+ * module loads; the sample counter lets the page distinguish a fresh
+ * reading from a repeated one. */
+interface PollLossCounters {
+  bytes: number;
+  micros: number;
+  maxMicros: number;
+}
+let readPollLoss: (() => PollLossCounters) | null = null;
+let resetPollLoss: (() => void) | null = null;
+let pollLossSamples = 0;
+
+function reportPollLoss(reset: boolean): void {
+  let counters: PollLossCounters = { bytes: 0, micros: 0, maxMicros: 0 };
+  if (reset && resetPollLoss) resetPollLoss();
+  if (readPollLoss) counters = readPollLoss();
+  pollLossSamples += 1;
+  post({
+    type: 'pollLoss',
+    bytes: counters.bytes,
+    micros: counters.micros,
+    maxMicros: counters.maxMicros,
+    sample: pollLossSamples,
+    reset,
+  });
+}
 
 /** Track the XIM-focused window so preedit messages (which carry no window
  *  field) can be routed to the correct InputBridge module. Updated by the
@@ -88,6 +153,12 @@ ctx.addEventListener('message', (ev: MessageEvent<WorkerInboundMessage>) => {
     case 'imePreeditDone':
       if (emX11 && imeFocusedWindow !== null)
         emX11._host.devices.pushPreeditDone(imeFocusedWindow);
+      break;
+    case 'pollLossSample':
+      reportPollLoss(false);
+      break;
+    case 'pollLossReset':
+      reportPollLoss(true);
       break;
   }
 });
@@ -366,6 +437,27 @@ async function boot(
   await pyi.loadDynlib('/usr/lib/libX11.so', { global: true });
   await pyi.loadDynlib('/usr/lib/libem_x11_libc_override.so', { global: true });
 
+  /* The side module states EM_X11_POLL_ALLOW_BYTE_LOSS, so poll()'s
+   * readiness fallback drops a byte and counts it. Bind those exports
+   * here so the harness can show the counters in the page and clear
+   * them on demand. */
+  const libcExports = pyi.loadedLibExports('/usr/lib/libem_x11_libc_override.so');
+  const lossBytes = libcExports?.em_x11_poll_loss_bytes;
+  const lossMicros = libcExports?.em_x11_poll_loss_micros;
+  const lossMaxMicros = libcExports?.em_x11_poll_loss_max_micros;
+  const lossReset = libcExports?.em_x11_poll_loss_reset;
+  if (typeof lossBytes === 'function' && typeof lossMicros === 'function' &&
+      typeof lossMaxMicros === 'function' && typeof lossReset === 'function') {
+    readPollLoss = () => ({
+      bytes: Number((lossBytes as () => number)()),
+      micros: Number((lossMicros as () => number)()),
+      maxMicros: Number((lossMaxMicros as () => number)()),
+    });
+    resetPollLoss = () => (lossReset as () => void)();
+  } else {
+    logToMain('poll loss: libem_x11_libc_override.so has no loss counters');
+  }
+
   await pyi.loadDynlib('/usr/lib/libtcl8.6.so', { global: true });
   await pyi.loadDynlib('/usr/lib/libXft.so', { global: true });
 
@@ -476,11 +568,15 @@ except OSError:
 # emscripten_sleep() from side modules does NOT suspend JSPI fibers in
 # Emscripten 5.0.3 — the JSPI wrappers are only applied to the main module.
 # Register a ctypes callback that uses the main module's JSPI-capable
-# asyncio.sleep() to yield from the blocking poll path.
+# asyncio.sleep() to yield from the blocking poll path. The wait itself
+# goes through the host's wake table, so em_x11_wait_wake() ends it on
+# the turn a producer signals instead of waiting out the interval.
 try:
     _poll_yield_cb_type = ctypes.CFUNCTYPE(None, ctypes.c_int)
-    _poll_yield_cb = _poll_yield_cb_type(lambda ms: run_sync(asyncio.sleep(ms / 1000)))
+    _poll_yield_cb = _poll_yield_cb_type(
+        lambda ms: run_sync(js.__emX11WaitInterval(ms)))
     _em_x11_eq.em_x11_poll_set_yield_fn(_poll_yield_cb)
+    _em_x11_eq.em_x11_poll_set_host_wakeable(1)
 except Exception as e:
     import sys
     print('poll_yield: failed to register yield callback:', e, file=sys.stderr)

@@ -15,8 +15,9 @@
  *   tcldide_set_var     -- Tcl_SetVar in global scope.
  *
  * Tcl uses its default Unix notifier (tclUnixNotfy.c) which calls
- * select() on the X11 display fd. em-x11's poll.c override handles
- * yielding to the browser — no custom notifier needed.
+ * select(). The Tk build lands in em-x11's poll.c and the Tcl-only build
+ * in tcl-poll.c; both hand the blocking wait to wait_core.c, which
+ * suspends under JSPI.
  */
 
 #include <tcl.h>
@@ -310,6 +311,24 @@ int tcldide_pending_rc(void) { return g_pending_rc; }
 EMSCRIPTEN_KEEPALIVE
 const char *tcldide_pending_result(void) {
     return g_pending_result ? g_pending_result : "";
+}
+
+/* The queued evaluation's retry. It suspends until no evaluation frame
+ * owns the interpreter, or the deadline passes. It pushes no loop frame
+ * because the owner pops its frame from another JS stack, and a frame
+ * here would make that pop take the wrong entry.
+ * em_x11_loop_leave() wakes it on the turn the owner returns, so the
+ * retry costs no fixed delay and an idle caller sleeps without a timer. */
+static int interpreter_free(void *context) {
+    (void)context;
+    return !em_x11_loop_is_evaluating() && !em_x11_loop_is_blocking();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int tcldide_pending_wait(int timeout_ms) {
+    EmX11WaitSpec spec = {interpreter_free, NULL, timeout_ms, NULL, NULL, 0};
+    EmX11WaitStatus status = em_x11_wait_unframed(&spec);
+    return status == EM_X11_WAIT_READY ? 1 : 0;
 }
 #endif
 

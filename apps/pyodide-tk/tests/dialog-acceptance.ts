@@ -27,6 +27,15 @@ interface DialogState {
   dialog: { path: string; buttons: Record<string, Box> } | null;
 }
 
+interface PollLossState {
+  bytes: number;
+  micros: number;
+  maxMicros: number;
+  samples: number;
+  resets: number;
+  at: number;
+}
+
 type Results = {
   done: boolean;
   ok: boolean;
@@ -85,6 +94,17 @@ function readState(): DialogState | null {
   } catch {
     return null;
   }
+}
+
+function readPollLoss(): PollLossState | null {
+  const raw = globalScope.__pyodideTkPollLoss;
+  if (!raw || typeof raw !== 'object') return null;
+  return raw as PollLossState;
+}
+
+function pollLossPanelVisible(): boolean {
+  const panel = document.getElementById('poll-loss');
+  return Boolean(panel && panel.getBoundingClientRect().height > 0);
 }
 
 async function waitFor<T>(
@@ -184,8 +204,10 @@ async function run(): Promise<void> {
     const heartbeatBefore = opened.heartbeat;
     const framesBefore = frameCount;
     const statusBefore = opened.status;
+    const lossBefore = readPollLoss();
     await sleep(1000);
     const during = readState()!;
+    const lossDuring = readPollLoss();
     record(
       'heartbeat keeps counting while the dialog is open',
       during.heartbeat - heartbeatBefore >= 5,
@@ -201,6 +223,16 @@ async function run(): Promise<void> {
       statusBefore === 'showinfo pending' && during.status === 'showinfo pending',
       `status=${JSON.stringify(during.status)}`,
     );
+    record(
+      'byte loss statistics stay visible while the dialog is open',
+      pollLossPanelVisible() &&
+        lossDuring !== null &&
+        lossDuring.bytes >= 4 &&
+        lossDuring.micros > 0 &&
+        document.getElementById('poll-loss-bytes')?.textContent ===
+          String(lossDuring.bytes),
+      `panel=${pollLossPanelVisible()} samples=${lossBefore?.samples} -> ${lossDuring?.samples} bytes=${lossDuring?.bytes} shown=${document.getElementById('poll-loss-bytes')?.textContent} total=${lossDuring?.micros?.toFixed(1)}us`,
+    );
 
     clickCanvasPoint(centerOf(okButton));
     const returned = await waitFor(
@@ -215,6 +247,27 @@ async function run(): Promise<void> {
       'showinfo returns ok and the main window shows it',
       returned.status === 'showinfo returned: ok' && returned.dialog === null,
       `status=${JSON.stringify(returned.status)}`,
+    );
+
+    /* Reset control: the page sends the request, the worker clears the
+     * library counters and replies with the cleared values. */
+    const resetsBefore = readPollLoss()?.resets ?? 0;
+    (document.getElementById('poll-loss-reset') as HTMLButtonElement | null)?.click();
+    const cleared = await waitFor(
+      'poll loss reset',
+      () => {
+        const state = readPollLoss();
+        return state && state.resets > resetsBefore ? state : null;
+      },
+      5000,
+    );
+    record(
+      'the reset control clears the byte loss counters',
+      cleared.bytes === 0 &&
+        cleared.micros === 0 &&
+        cleared.maxMicros === 0 &&
+        document.getElementById('poll-loss-bytes')?.textContent === '0',
+      `bytes=${cleared.bytes} total=${cleared.micros}us max=${cleared.maxMicros}us resets=${cleared.resets}`,
     );
     globalScope.__dialogStage = 'showinfo-done';
   }

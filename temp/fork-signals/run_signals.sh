@@ -2,13 +2,14 @@
 #
 # run_signals.sh -- kill, raise and an installed handler across fork.
 #
-# The pass rewrites kill, raise and the four modelled signal numbers into
-# kernel calls. The kernel delivers a pending signal at the target turn, so the
-# default action ends a blocked child with 143, an ignored signal changes
-# nothing, and an installed handler runs before the interrupted read returns
-# minus one. The child also signals the parent, which runs its own handler.
+# The pass rewrites kill, raise and the modelled signal numbers into kernel
+# calls. The kernel delivers a pending signal at the target turn, so the default
+# action ends a blocked child with SIGTERM 15 in the low byte of the wait status,
+# an ignored signal changes nothing, and an installed handler runs before the
+# interrupted read returns minus one. The child also signals the parent, which
+# runs its own handler.
 #
-# The parent returns 1 * 1000000 + 143 * 10000 + 3 * 100 + 43 = 2430343. The
+# The parent returns 1 * 1000000 + 15 * 10000 + 3 * 100 + 43 = 1150343. The
 # handler runs before the interrupted read returns minus one with EINTR.
 
 set -euo pipefail
@@ -67,7 +68,7 @@ EOF
 output=$("$NODE" run.mjs)
 echo "$output"
 case "$output" in
-  *"signals parent 2430343"*) : ;;
-  *) echo "FAIL expected signals parent 2430343"; exit 1 ;;
+  *"signals parent 1150343"*) : ;;
+  *) echo "FAIL expected signals parent 1150343"; exit 1 ;;
 esac
 echo "PASS the default action, the ignored signal and both handlers ran"

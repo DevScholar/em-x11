@@ -64,8 +64,8 @@ int prog_sigpipe(int initial) {
   if (waitpid(tolerant, &tolerant_status, 0) > 0) {
     reaped++;
   }
-  return probe_result * 100000 + reaped * 10000 +
-         ((victim_status >> 8) & 0xff) * 100 + ((tolerant_status >> 8) & 0xff);
+  return probe_result * 100000 + reaped * 10000 + WTERMSIG(victim_status) * 100 +
+         ((tolerant_status >> 8) & 0xff);
 }
 
 int em_x11_sigpipe_start(void) {

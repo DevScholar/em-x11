@@ -16,17 +16,23 @@ get them automatically.
 
 ### Three consumer profiles
 
-| Consumer | Link style | `--wrap=read` | `--wrap=_exit` | Overrides active |
-|---|---|---|---|---|
-| em-x11 demos (twm, xcalc, glxgears) | `em_x11_finalize_demo` via port script | yes | yes | all (poll + signals + process + fork) |
-| tcldide-runtime-tk | `--use-port` via CMake | no | no | poll + signals + threading; process/fork/wrap dead code |
-| tcldide-runtime-base | `tcl-poll.c` (trimmed copy) | no | no | poll/select only (no Display fd, no signals, no pushback) |
-| pyodide-tk side modules | `--whole-archive` relink into .so | no | no | poll + signals + threading; process/fork/wrap dead code |
+| Consumer | Link style | `--wrap=read` | `--wrap=close` | `--wrap=_exit` | Overrides active |
+|---|---|---|---|---|---|
+| em-x11 demos (twm, xcalc, glxgears) | `em_x11_finalize_demo` via port script | yes | yes | yes | all (poll + signals + process + fork) |
+| tcldide-runtime-tk | `--use-port` via CMake | yes | yes | no | poll + signals + threading + pushback |
+| tcldide-runtime-base | `tcl-poll.c` (trimmed copy) | yes | yes | no | poll/select only (no Display fd, no signals) |
+| pyodide-tk side modules | `--whole-archive` relink into .so | no | no | no | poll + signals + threading + byte loss counters |
 
-The `--wrap` flags are **only** passed by `em_x11_finalize_demo`.  In the
-tcldide and pyodide-tk paths, `__wrap_read` and `__wrap__exit` are dead code
-— they exist in the archive but are never called because no call site is
-redirected to them.
+The `--wrap` flags are passed by `em_x11_finalize_demo` and, for `read`,
+`close` and `dup2`, by the `tcldide-runtime-base` and `tcldide-runtime-tk`
+links. In the pyodide-tk path `__wrap_read`, `__wrap_close`, `__wrap_dup2`
+and `__wrap__exit` are dead code — they exist in the archive but are never
+called because no call site is redirected to them. A side module is the one
+shape that cannot carry the read wrap, so it defines
+`EM_X11_POLL_ALLOW_BYTE_LOSS` instead; the fallback then drops the byte on
+purpose and keeps counters for the drop and the probe time, so the loss is
+measurable rather than silent. A side module that omits the definition does
+not compile.
 
 ---
 
@@ -36,8 +42,22 @@ redirected to them.
 `select()`; without these overrides it never yields to the browser and
 busy-loops. tcldide-runtime-base uses a trimmed copy
 ([tcl-poll.c](../apps/tcldide/runtime/tcl-poll.c)) without Display-fd
-handling, pushback buffer, or signal delivery. tcldide-runtime-tk and
-pyodide-tk get the full version via libX11.a / libX11.so.
+handling or signal delivery. It keeps a one-byte pushback per fd, served by
+its own `__wrap_read`, because an Emscripten pipe answers FIONREAD with
+EINVAL and the readiness probe would otherwise consume a channel byte. The
+base link also carries `__wrap_close`, which drops the pending byte before
+the descriptor is released, so a reused fd number cannot inherit a byte
+from the closed stream and reach EOF one read late. `__wrap_dup2` drops the
+same slot for the destination number, because dup2 closes that descriptor
+without a separate close call.
+tcldide-runtime-tk and pyodide-tk get the full version via libX11.a /
+libX11.so. The full version carries the same one-byte pushback, served by
+its own `__wrap_read`, and its `__wrap_close` drops both the pending byte
+and the Display fd registry entry before the descriptor is released. The
+Tk link carries `--wrap=read`, `--wrap=close` and `--wrap=dup2`, so the Tk
+runtime keeps a probed byte and clears the slot a close or dup2 releases.
+The demo link carries the same three flags. `__wrap_dup2` clears the same
+two pieces of state for the number dup2 replaces.
 
 Emscripten's `poll`/`select` lower to `__syscall_poll`, which only does a
 non-blocking fd-readiness check. The em-x11 versions hand the blocking
@@ -45,18 +65,34 @@ case to the wait core ([wait_core.c](../native/em_x11/wait_core.c)),
 which suspends the wasm stack with JSPI, providing real blocking
 semantics.
 
+Why the yield lives in this file and not in a separate unit linked with
+`-Wl,--wrap=poll,--wrap=select` is settled in
+[poll-select-yield.md](poll-select-yield.md), with the measurements that
+decided it. The short version: two units that both define `poll` and
+`select` do not link, a missing wrap flag is silent, and wrapping a symbol
+a side module does not define crashes wasm-ld on the current toolchain.
+
 | Function | Strategy | Consumers | Notes |
 |---|---|---|---|
 | `poll` | strong | all | Non-blocking probe, then the wait core |
 | `ppoll` | strong | all | Same + `struct timespec` timeout + `sigmask` parameter compat |
 | `select` | strong | all | Converts fd_sets → pollfds, delegates to `poll()`, converts back |
 | `pselect` | strong | all | Same + `struct timespec` timeout + `sigmask` parameter compat |
-| `__wrap_read` | **wrap** | em-x11 demos only | Drains the 1-byte pushback buffer that poll's FIONREAD fallback consumed |
+| `__wrap_read` | **wrap** | demos and tcldide-runtime-tk | Drains the 1-byte pushback buffer that poll's FIONREAD fallback consumed |
+| `__wrap_close` | **wrap** | demos and tcldide-runtime-tk | Drops the pushback byte and the Display fd entry before the descriptor is released |
+| `__wrap_dup2` | **wrap** | demos and tcldide-runtime-tk | Drops the pushback byte and the Display fd entry of the destination number dup2 replaces |
 
 `__wrap_read` is only active when `-Wl,--wrap=read` is on the link line,
-which only `em_x11_finalize_demo` injects. Even then, it only triggers for
-non-Display fds — Display fds go through the non-destructive ring-buffer
-path. In the tcldide and pyodide-tk paths, `__wrap_read` is dead code.
+which `em_x11_finalize_demo` and the tcldide-runtime-tk target inject. Even
+then, it only triggers for non-Display fds — Display fds go through the
+non-destructive ring-buffer path. In the pyodide-tk path this copy is dead
+code; the base path defines its own `__wrap_read`, `__wrap_close` and
+`__wrap_dup2` in `tcl-poll.c`.
+`__wrap_close` follows the same rule: `-Wl,--wrap=close` from
+`em_x11_finalize_demo` or the Tk target activates it, and without the flag it
+is removed by `--gc-sections`. `__wrap_dup2` is the same again for
+`-Wl,--wrap=dup2`, and it matters because dup2 releases the destination
+descriptor without calling `close`, so the close hook never sees that number.
 
 **Loop ownership**: the wait core keeps a frame stack. A blocking call
 holds `EM_X11_LOOP_BLOCKING` for the whole wait, not just for each
@@ -81,7 +117,9 @@ not affected: tkwait and tk_messageBox keep stacking on it.
 **Display fd registry**: `em_x11_poll_register_display_fd()` maps self-pipe
 read ends to `Display*`. poll checks the ring buffer directly
 (`event_head != event_tail`) rather than reading the pipe, preserving the
-Linux poll() pure-observer contract.
+Linux poll() pure-observer contract. `__wrap_close` and `__wrap_dup2` drop
+the entry, so an unrelated fd that reuses the number is not answered from a
+dead Display.
 
 ---
 
@@ -94,14 +132,15 @@ waits through `em_x11_wait()`. Before this, each of those had its own
 and four chances to drift apart.
 
 The callers pass a probe that answers "is the thing I wait for ready"
-without consuming it. The core owns the clock, the adaptive interval
-(10 / 2 / 1 ms, 5 ms when there is no deadline), and the loop frame.
+without consuming it. The core owns the clock, the interval policy
+(10 / 2 / 1 ms as a deadline approaches, and 5 to 20 ms backing off for
+an endless wait with nothing to service), and the loop frame.
 
 Two backends, selected at compile time; one function never mixes them:
 
 | Backend | Selected by | `em_x11_wait` behaviour |
 |---|---|---|
-| JSPI | `EM_X11_HAVE_JSPI=1`, the default under Emscripten | suspends with `emscripten_sleep` until the probe reports ready or the deadline passes; callers stay synchronous |
+| JSPI | `EM_X11_HAVE_JSPI=1`, the default under Emscripten | suspends until the probe reports ready, the deadline passes, or a producer calls `em_x11_wait_wake()`; callers stay synchronous |
 | polling | `-DEM_X11_HAVE_JSPI=0` | probes once and returns `EM_X11_WAIT_SUSPEND`; the host drives the loop from JS with `waitForEvents()` |
 
 A blocking call in the polling build cannot be served at all. It reports
@@ -114,7 +153,7 @@ in wasm and pinning the worker.
 | `em_x11_loop_is_blocking` | any blocking frame on the stack |
 | `em_x11_loop_is_evaluating` | any evaluation frame on the stack |
 | `em_x11_wait` | the wait itself |
-| `em_x11_wait_set_yield` | replace `emscripten_sleep` with a host suspension point; used by pyodide-tk and tcldide |
+| `em_x11_wait_set_yield` | replace the suspension with a host-supplied one; pyodide-tk installs one through `em_x11_poll_set_yield_fn` |
 | `em_x11_pump_step` | JS-facing polling step; delivers signals and reports queue depth |
 | `em_x11_wait_for_window_gone` | JS-facing dialog wait; returns once the window is destroyed (dialog_wait.c) |
 | `em_x11_wait_backend_is_sync` | JS-facing build-mode query |
@@ -131,6 +170,38 @@ notifier will. `em_x11_wait_round_count()` and
 `em_x11_wait_max_round_events()` report the last wait's rounds, which is
 what a host needs to log a nested loop that keeps servicing events
 without progress.
+
+**Wake**: a suspension used to end only when its interval expired, so a
+client that set the interval from its deadline kept waking to find
+nothing, and a producer that queued an event just after a suspension
+started paid the rest of the interval in latency. Three producers now call
+`em_x11_wait_wake()`: `em_x11_event_queue_push`, `XDestroyWindow` and
+`em_x11_signal_set_pending`. The call resolves the current suspension, so
+the waiter probes on the same turn the state changed. A signal that
+arrives when nothing is suspended is remembered until the next probe, and
+several producers signalling before the waiter resumes merge into one
+wakeup. `em_x11_wait_wake_count()` and `em_x11_wait_merged_count()` report
+the last wait's signals, which is what a probe uses to show the coalescing
+works.
+
+Because a producer signal ends the suspension, an endless wait that the
+wake path can reach arms the suspension once with
+`EM_X11_WAIT_EVENT_ONLY` and never wakes on a timer. A suspension is
+wake-capable when it is the library's own sleep, or a host yield installed
+through `em_x11_wait_set_yield`, which defaults to wakeable. pyodide-tk is
+such a host; it installs a Python asyncio sleep through
+`em_x11_poll_set_yield_fn` and publishes the sleep's resolver in
+`globalThis.emX11WakeWaiters`, so a wake ends it on the same turn and an
+idle client runs no rounds. A host that cannot be woken keeps the deadline
+interval on an endless wait, because nothing else could end it. A side
+module without a host yield falls back to `emscripten_sleep`; its wake call
+is still compiled and runs, as a synchronous EM_JS that resolves every
+resolver registered in `globalThis.emX11WakeWaiters`. A host that registers
+its sleep's resolver there gets the wake on the same turn, and its sleep
+treats a negative interval as having no timer. A build with
+`EM_X11_HAVE_JSPI=0` has no suspension to wake and compiles the call away.
+`em_x11_loop_leave` also wakes when it pops an evaluation frame, which is
+what lets a queued evaluation retry on the release instead of on a delay.
 
 `em_x11_wait_for_window_gone` is the only entry a JS caller awaits while
 it suspends, so Emscripten has to wrap it with `WebAssembly.promising`.
@@ -304,13 +375,13 @@ the `AMBIENT_AND_DIFFUSE` split and deferred-`glNormal3f` workarounds.
 
 ## Master table
 
-Necessity key: **E** = essential (all consumers), **D** = demo-only (only
-em-x11 demos via `em_x11_finalize_demo`), **T** = twm/mwm only,
+Necessity key: **E** = essential (all consumers), **D** = demo and tcldide-runtime-tk (wrap active), **T** = twm/mwm only,
 **U** = currently uncalled, **R** = redundant with Emscripten libc.
 
 | Category | Function | Mechanism | File | Necessity |
 |---|---|---|---|---|
 | Wait | `em_x11_wait` | strong (internal) | wait_core.c | E |
+| Wait | `em_x11_wait_wake` | strong (internal) | wait_core.c | E |
 | Wait | `em_x11_loop_*` | strong (internal) | wait_core.c | E |
 | Wait | `em_x11_pump_step` | EMSCRIPTEN_KEEPALIVE | event_queue.c | E (polling build) |
 | Wait | `em_x11_wait_for_window_gone` | EMSCRIPTEN_KEEPALIVE | dialog_wait.c | E (dialog wait) |
@@ -320,6 +391,8 @@ em-x11 demos via `em_x11_finalize_demo`), **T** = twm/mwm only,
 | I/O | `select` | strong | poll.c | E |
 | I/O | `pselect` | strong | poll.c | E |
 | I/O | `read` | `--wrap=read` | poll.c | D |
+| I/O | `close` | `--wrap=close` | poll.c | D |
+| I/O | `dup2` | `--wrap=dup2` | poll.c | D |
 | Signal | `signal` | strong | signal.c | E |
 | Signal | `sigaction` | strong | signal.c | E |
 | Signal | `raise` | strong | signal.c | E |
@@ -348,8 +421,9 @@ em-x11 demos via `em_x11_finalize_demo`), **T** = twm/mwm only,
 
 - **E (essential)**: Remove these and Tcl/Tk event loops break — busy-loops,
   signals don't dispatch, or the build fails on undefined symbols.
-- **D (demo-only)**: Only active when `--wrap` flags are set, which only
-  `em_x11_finalize_demo` does. Dead code in tcldide and pyodide-tk paths.
+- **D (demo and tcldide-runtime-tk)**: Active when `--wrap` flags are set,
+  which `em_x11_finalize_demo` and the tcldide-runtime-tk target do. Dead
+  code in the pyodide-tk path.
 - **T (twm/mwm)**: Only twm's F_RESTART menu and mwm's restart path need these.
 - **U (uncalled)**: EMSCRIPTEN_KEEPALIVE entry points with no current JS
   caller. Small enough to keep as documented API surface.

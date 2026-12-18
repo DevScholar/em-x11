@@ -173,11 +173,16 @@ function(em_x11_finalize_demo target)
         # when this default bit us.
         "SHELL:-Wl,--error-limit=0"
         # poll.c pushback buffer: __wrap_read intercepts read() on non-
-        # Display fds so poll() can return consumed bytes. fork.c vfork:
-        # __wrap__exit longjmps back to the parent instead of killing the
-        # wasm module. Both are defined in libX11.a; --wrap redirects
-        # every call site to the wrapper, which chains to __real_*.
+        # Display fds so poll() can return consumed bytes, __wrap_close and
+        # __wrap_dup2 drop the slot and the Display fd entry of a descriptor
+        # that a close or dup2 replaces, so a reused fd number starts clean.
+        # fork.c vfork: __wrap__exit longjmps back to the parent instead
+        # of killing the wasm module. All of them are defined in libX11.a;
+        # --wrap redirects every call site to the wrapper, which chains
+        # to __real_*.
         "SHELL:-Wl,--wrap=read"
+        "SHELL:-Wl,--wrap=close"
+        "SHELL:-Wl,--wrap=dup2"
         "SHELL:-Wl,--wrap=_exit"
     )
 

@@ -3,9 +3,17 @@
 // so no pointer inside a frame needs relocation for the switch.
 #include <signal.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 
 static int drive_turns(void);
 static void relay_wait_push(int index);
+static int find_process(int pid);
+static void send_signal(int index, int number);
+static void record_signal(int index, int number, int sender_pid, int code,
+                          int status);
+static void notify_child_exit(int child_index, int signal_number);
+static void end_process_with_signal(int index, int number);
 
 #define FORKABLE_IMAGE_SIZE 65536
 #define FORKABLE_MAX_PROCESSES 8
@@ -15,6 +23,10 @@ static void relay_wait_push(int index);
 #define FORKABLE_PRIVATE_MAX 2048
 #define FORKABLE_STATIC_MAX 8192
 #define FORKABLE_PRISTINE_SLOT FORKABLE_MAX_PROCESSES
+// The exit handler table sits in the process entry instead of the libc one, so
+// a fork copies it and a child that ends through `exit` cannot clear the
+// registrations of its parent. The depth is the one musl uses.
+#define FORKABLE_ATEXIT_MAX 32
 // The arena is the range from __heap_base to the current break. Every process
 // holds a copy of it, so the cap costs one stride per slot in the data segment
 // and a fork past it is refused instead of handing the child bytes that the
@@ -61,6 +73,14 @@ static void relay_wait_push(int index);
 // park the frame the same way a read does.
 #define FORKABLE_IO_OPEN 6
 #define FORKABLE_IO_UNLINK 7
+// sigwait and sigwaitinfo park until one of the signals in the set is pending,
+// so they take a request of their own and are resolved before a frame resumes.
+// sigtimedwait shares the request and adds a limit, which is why the kind values
+// are part of the same request instead of a separate one.
+#define FORKABLE_IO_SIGWAIT 8
+#define FORKABLE_SIGWAIT_PLAIN 0
+#define FORKABLE_SIGWAIT_INFO 1
+#define FORKABLE_SIGWAIT_TIMED 2
 #define FORKABLE_POLLIN 1
 #define FORKABLE_POLLOUT 4
 #define FORKABLE_POLLHUP 16
@@ -72,12 +92,32 @@ static void relay_wait_push(int index);
 #define FORKABLE_F_GETFL 3
 #define FORKABLE_F_SETFL 4
 #define FORKABLE_POLLFD_SIZE 8
+// SIGKILL ends a process at once, whatever state it is in, and no table entry
+// can catch, block or ignore it. The number sits before SIGUSR1 for that reason,
+// because the kill path is checked before the handler table.
+#define FORKABLE_SIGKILL 9
 #define FORKABLE_SIGUSR1 10
 #define FORKABLE_SIGUSR2 12
 #define FORKABLE_SIGPIPE 13
 #define FORKABLE_SIGTERM 15
-#define FORKABLE_SIGNAL_SLOTS 16
-#define FORKABLE_SIGNAL_MASK 0xffffu
+// Emscripten follows musl, so SIGCHLD is 17. Its default action is ignore, and
+// a parent only sees the signal when it installed a handler.
+#define FORKABLE_SIGCHLD 17
+// A stop takes the process out of the runnable set and a continue puts it back.
+// SIGSTOP and SIGTSTP cannot be caught, blocked or ignored, so they never reach
+// the handler table or the pending queue.
+#define FORKABLE_SIGCONT 18
+#define FORKABLE_SIGSTOP 19
+#define FORKABLE_SIGTSTP 20
+// The table covers every number a sigset_t can name up to the last bit of the
+// mask. Real time numbers start at 32 here, which is the lower end of the range
+// Linux reserves for them, and each one queues an instance of its own.
+#define FORKABLE_SIGNAL_SLOTS 64
+#define FORKABLE_SIGNAL_MASK 0xffffffffffffffffull
+#define FORKABLE_SIG_RT_FIRST 32
+// Pending signals live in a queue of instances, so a real time signal that
+// arrives several times before the take keeps every instance in order.
+#define FORKABLE_SIGNAL_QUEUE 16
 #define FORKABLE_SIG_BLOCK 0
 #define FORKABLE_SIG_UNBLOCK 1
 #define FORKABLE_SIG_SETMASK 2
@@ -89,18 +129,38 @@ static void relay_wait_push(int index);
 #define FORKABLE_EINTR 27
 // WASI numbers, like EINTR. EAGAIN is 6, EPIPE is 64 and ENOENT is 44.
 #define FORKABLE_EAGAIN 6
+#define FORKABLE_ECHILD 10
+#define FORKABLE_EPERM 1
+#define FORKABLE_ESRCH 3
 #define FORKABLE_EPIPE 64
 #define FORKABLE_ENOMEM 48
 #define FORKABLE_ENOENT 44
 #define FORKABLE_EINVAL 28
 #define FORKABLE_SA_RESTART 0x10000000
+// The flag that asks for a three argument handler. musl gives it the value 4,
+// and the handler pointer shares its storage with the one argument form.
+#define FORKABLE_SA_SIGINFO 0x00000004
 #define FORKABLE_STATE_FREE 0
 #define FORKABLE_STATE_RUNNABLE 1
 #define FORKABLE_STATE_EXITED 2
 #define FORKABLE_STATE_BLOCKED 3
 #define FORKABLE_STATE_EXEC 4
 #define FORKABLE_STATE_IO 5
+// A stopped process keeps its frame and its descriptors and only leaves the run
+// queue. A continue puts it back without touching anything else.
+#define FORKABLE_STATE_STOPPED 6
 #define FORKABLE_WNOHANG 1
+// WUNTRACED and WSTOPPED are the same bit, one spelled for waitpid and one for
+// waitid.
+#define FORKABLE_WUNTRACED 2
+#define FORKABLE_WSTOPPED 2
+#define FORKABLE_WEXITED 4
+#define FORKABLE_WCONTINUED 8
+#define FORKABLE_WNOWAIT 0x01000000
+// The two id types a waitid call can name here are P_PID and P_PGID. P_ALL and
+// anything else matches every child, because no call waits on a session.
+#define FORKABLE_P_PID 1
+#define FORKABLE_P_PGID 2
 #define FORKABLE_RUN_DONE 1
 #define FORKABLE_RUN_EXEC 2
 #define FORKABLE_RUN_HOST_WRITE 3
@@ -129,11 +189,18 @@ static void relay_wait_push(int index);
 // is mutable is listed in forkable_private_regions and copied with the image.
 #define FORKABLE_SHARED __attribute__((section("forkable_shared")))
 
+// The promise layout the pass emits. The result is two halves of a 64 bit cell,
+// so a frame carries an i32, i64, float, double or pointer return without a per
+// type struct. The kernel reads the whole cell for the root result, through
+// forkable_frame_result_wide, and links frames through next. The last word is
+// the end marker the exit suspend sets, which the kernel does not read.
 typedef struct {
   int done;
   int result;
+  int result_high;
   void *child;
   void *next;
+  int ended;
 } forkable_promise_t;
 
 typedef struct {
@@ -197,8 +264,48 @@ typedef struct {
 } forkable_exec_slot_t;
 
 typedef struct {
+  void *function;
+  void *argument;
+  int takes_argument;
+} forkable_atexit_entry_t;
+
+// One delivery of one signal. A standard signal keeps at most one instance in
+// the queue, the same way one bit does, and a real time signal keeps every
+// instance it was sent with. The four fields are what a siginfo_t needs to be
+// filled for a take, and what a handler that runs at a turn can report.
+typedef struct {
+  int number;
+  int sender_pid;
+  int code;
+  int status;
+} forkable_signal_instance_t;
+
+// The third argument of a three argument handler. Emscripten ships a ucontext
+// header with no structure behind it, so the kernel owns this frame and the
+// magic is what tells a real one from a pointer a caller made up. saved is the
+// mask before the handler ran, handler is the mask it runs under, and a handler
+// that writes handler and calls sigreturn gets that mask after it returns. The
+// interrupted machine state has no register set here, because delivery happens
+// at a turn boundary, so the frame carries the parked request instead.
+#define FORKABLE_SIGFRAME_MAGIC 0x53494746u
+typedef struct {
+  unsigned int magic;
+  unsigned int flags;
+  unsigned int parked_kind;
+  unsigned int number;
+  unsigned int saved_low;
+  unsigned int saved_high;
+  unsigned int handler_low;
+  unsigned int handler_high;
+} forkable_signal_frame_t;
+
+typedef struct {
   int pid;
   int parent_pid;
+  // A group and a session are inherited by a fork and kept by an exec, which is
+  // the rule a shell relies on when it puts one child in a group of its own.
+  int pgid;
+  int session;
   int fork_result;
   int state;
   int exit_code;
@@ -210,6 +317,22 @@ typedef struct {
   int wait_options;
   int wait_result;
   int wait_status;
+  // A waitid request fills a siginfo_t instead of a status word. The id type
+  // tells it apart from a waitpid request, and the code, the event status and
+  // the pid are what the completion writes into the caller structure.
+  int wait_idtype;
+  void *wait_info;
+  int wait_code;
+  int wait_event_status;
+  // A stopped child leaves an event the parent has not taken yet, and a resume
+  // leaves another. stop_signal is the number that took the child out of the
+  // run queue, and the two flags say which events the parent still has to see.
+  int stop_signal;
+  int stop_pending;
+  int continue_pending;
+  // The signal that ended the process, zero for an exit. A waitid reports it as
+  // CLD_KILLED instead of CLD_EXITED.
+  int exit_signal;
   int io_mode;
   int io_fd;
   void *io_buffer;
@@ -221,12 +344,34 @@ typedef struct {
   // carries them in the process entry until the turn resolves the name.
   int io_flags;
   int io_permission;
-  unsigned int signal_pending;
-  unsigned int signal_blocked;
-  unsigned int signal_saved_blocked;
-  unsigned int signal_handler_mask[FORKABLE_SIGNAL_SLOTS];
+  unsigned long long signal_pending;
+  unsigned long long signal_blocked;
+  unsigned long long signal_saved_blocked;
+  unsigned long long signal_handler_mask[FORKABLE_SIGNAL_SLOTS];
   int signal_flags[FORKABLE_SIGNAL_SLOTS];
   void *signal_handler[FORKABLE_SIGNAL_SLOTS];
+  // Every pending signal is an instance with its own sender, code and status.
+  // The mask above is the same set folded into one word, which is what
+  // sigpending reports and what decides whether a number is already queued.
+  forkable_signal_instance_t signal_queue[FORKABLE_SIGNAL_QUEUE];
+  int signal_queue_count;
+  // A parked sigwait keeps the set it watches in the process entry, so the turn
+  // can re-evaluate it after a signal is recorded.
+  unsigned long long signal_wait_set;
+  void *signal_wait_number;
+  void *signal_wait_info;
+  const void *signal_wait_timeout;
+  int signal_wait_kind;
+  int signal_wait_result;
+  // The frame a three argument handler receives, and the flag a sigreturn call
+  // leaves behind so the turn knows to keep the mask the handler wrote.
+  forkable_signal_frame_t signal_frame;
+  int sigreturn_pending;
+  // A wait with a deadline shares one field with poll and select. The clock
+  // reading is taken once when the request parks, and the turn that finds the
+  // deadline behind it completes the call.
+  long long wait_deadline;
+  int wait_timed;
   void *io_read_set;
   void *io_write_set;
   void *io_except_set;
@@ -240,13 +385,20 @@ typedef struct {
   // knows the size the slot carried at exec time plus its own writes, because
   // the bytes themselves stay in the instance that opened the file.
   int fd_file_size[FORKABLE_FD_MAX];
+  // The callbacks `exit` runs, in registration order. A wasm function type is
+  // checked at the call, so an `atexit` callback and a `__cxa_atexit` callback
+  // need different indirect calls and the entry carries which one it is. A
+  // handler that already ran leaves a hole, because the count is what the run
+  // consults and the entry is cleared before the call.
+  int atexit_count;
+  forkable_atexit_entry_t atexit_entries[FORKABLE_ATEXIT_MAX];
   void *stack[FORKABLE_MAX_DEPTH];
 } forkable_process_t;
 
 extern forkable_promise_t *forkable_frame_promise(void *frame);
 extern void forkable_frame_resume(void *frame);
 extern int forkable_frame_done(void *frame);
-extern int forkable_frame_result(void *frame);
+extern long long forkable_frame_result_wide(void *frame);
 extern void *forkable_frame_child(void *frame);
 extern forkable_private_region_t *forkable_private_regions;
 extern unsigned int forkable_private_region_count;
@@ -265,11 +417,48 @@ static long long poll_host_signal(void) { return forkable_host_poll_signal(); }
 static long long poll_host_signal(void) { return 0; }
 #endif
 
+// A wait that has a deadline needs a sleep, because a copied frame cannot yield
+// the wasm thread on its own. A build that asks for the hook leaves the sleep to
+// the embedder, which has a timer and a wake channel; the call blocks the thread
+// for the requested time and returns when the timer fires or a wake cancels it.
+// A build without the hook spins on the clock the way every earlier round did,
+// so the other probes keep their behaviour and pay nothing for the hook.
+// The three counters are for the probe, so a run can show how many times the
+// deadline loop passed and what it asked the host to sleep.
+int forkable_debug_wait_passes FORKABLE_SHARED;
+int forkable_debug_sleep_calls FORKABLE_SHARED;
+long long forkable_debug_sleep_milliseconds FORKABLE_SHARED;
+
+// The word the root frame packed when it returned. A program whose top frame
+// returns ends through the same path an exit takes, so it raises the same
+// SIGCHLD, and the status byte is the low byte of this word. The probe reads
+// the whole word to show that a 64 bit or double return arrived intact.
+long long forkable_root_result_word FORKABLE_SHARED;
+
+long long forkable_kernel_root_result_word(void) {
+  return forkable_root_result_word;
+}
+
+#ifdef FORKABLE_HOST_SLEEP
+extern void forkable_host_sleep_milliseconds(int milliseconds);
+
+static void sleep_host_milliseconds(int milliseconds) {
+  forkable_debug_sleep_calls++;
+  forkable_debug_sleep_milliseconds += milliseconds;
+  forkable_host_sleep_milliseconds(milliseconds);
+}
+#else
+static void sleep_host_milliseconds(int milliseconds) { (void)milliseconds; }
+#endif
+
 // Both symbols come from the linker and only exist when libc is in the module.
 // A weak undefined data symbol resolves to zero, so the kernel can ask for the
 // libc path and fall back to the descriptor table when it is not there.
 extern unsigned char __heap_base __attribute__((weak));
 extern void *sbrk(int increment) __attribute__((weak));
+// The stdio flush on exit is the same situation. A module linked through emcc
+// has libc and a real function, and a bare bitcode probe has a null pointer.
+extern int fflush(void *stream) __attribute__((weak));
 
 static unsigned char forkable_active[FORKABLE_IMAGE_SIZE] FORKABLE_SHARED;
 static unsigned char forkable_saved[FORKABLE_MAX_PROCESSES][FORKABLE_IMAGE_SIZE] FORKABLE_SHARED;
@@ -299,6 +488,9 @@ static unsigned int forkable_active_offset FORKABLE_SHARED = FORKABLE_HEADER_SIZ
 static int forkable_current FORKABLE_SHARED;
 static int forkable_next_pid FORKABLE_SHARED = 2;
 static int forkable_fork_pending FORKABLE_SHARED;
+static int forkable_exit_pending FORKABLE_SHARED;
+static int forkable_exit_flush FORKABLE_SHARED;
+static int forkable_exit_code FORKABLE_SHARED;
 static int forkable_debug_waits FORKABLE_SHARED;
 static unsigned char forkable_pristine[FORKABLE_IMAGE_SIZE] FORKABLE_SHARED;
 static unsigned int forkable_pristine_offset FORKABLE_SHARED;
@@ -634,34 +826,117 @@ static int run_turns(void);
 
 static void close_all_fds(int index);
 
-static int try_reap_child(forkable_process_t *parent) {
+// A stopped child and a resumed child are events a parent takes one at a time,
+// the same way it takes an exit. The caller says which kinds it accepts, and a
+// kind it does not accept stays in the table for a later call. A waitid asks
+// with its own option bits, which is what the id type marks.
+static int wait_takes_stop(forkable_process_t *parent) {
+  if (parent->wait_idtype >= 0) {
+    return (parent->wait_options & FORKABLE_WSTOPPED) != 0;
+  }
+  return (parent->wait_options & FORKABLE_WUNTRACED) != 0;
+}
+
+static int wait_takes_continue(forkable_process_t *parent) {
+  return (parent->wait_options & FORKABLE_WCONTINUED) != 0;
+}
+
+// A wait target names one child, any child, or every child in a group. A pid of
+// zero names the caller group, a negative pid names that group, and minus one
+// names every child. A waitid P_PGID uses the same negative form.
+static int child_matches_wait(forkable_process_t *parent,
+                              forkable_process_t *child) {
+  if (child->parent_pid != parent->pid) {
+    return 0;
+  }
+  if (parent->wait_target > 0) {
+    return child->pid == parent->wait_target;
+  }
+  if (parent->wait_target == 0) {
+    return child->pgid == parent->pgid;
+  }
+  if (parent->wait_target == -1) {
+    return 1;
+  }
+  return child->pgid == -parent->wait_target;
+}
+
+// The next event of one child, in the order the child produced it. A stop comes
+// before the resume that followed it, and an exit clears both, because an ended
+// child has no later state. The status word and the three siginfo fields are
+// filled here, so both the waitpid and the waitid caller read one answer.
+static int collect_child_event(forkable_process_t *parent, int consume) {
   for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
     forkable_process_t *child = &forkable_processes[index];
-    if (child->state != FORKABLE_STATE_EXITED) {
+    if (child->state == FORKABLE_STATE_FREE) {
       continue;
     }
-    if (child->parent_pid != parent->pid) {
-      continue;
-    }
-    if (parent->wait_target > 0 && child->pid != parent->wait_target) {
+    if (!child_matches_wait(parent, child)) {
       continue;
     }
     int pid = child->pid;
-    parent->wait_status = (child->exit_code & 0xff) << 8;
+    if (child->stop_pending && wait_takes_stop(parent)) {
+      parent->wait_status = ((child->stop_signal & 0xff) << 8) | 0x7f;
+      parent->wait_code = CLD_STOPPED;
+      parent->wait_event_status = child->stop_signal;
+      if (consume) {
+        child->stop_pending = 0;
+      }
+      return pid;
+    }
+    if (child->continue_pending && wait_takes_continue(parent)) {
+      parent->wait_status = 0xffff;
+      parent->wait_code = CLD_CONTINUED;
+      parent->wait_event_status = FORKABLE_SIGCONT;
+      if (consume) {
+        child->continue_pending = 0;
+      }
+      return pid;
+    }
+    if (child->state != FORKABLE_STATE_EXITED) {
+      continue;
+    }
+    // A waitid reports an exit only when WEXITED is set. A waitpid has no such
+    // bit, so it always reports one.
+    if (parent->wait_idtype >= 0 &&
+        (parent->wait_options & FORKABLE_WEXITED) == 0) {
+      continue;
+    }
+    // A died by signal status carries the number in the low byte, which is what
+    // WIFSIGNALED and WTERMSIG read, and a plain exit carries the code above it.
+    // exit_code keeps the shell form of 128 plus the number because the run
+    // result reports it, so the two forms differ here and nowhere else.
+    parent->wait_status = child->exit_signal != 0
+                              ? (child->exit_signal & 0x7f)
+                              : (child->exit_code & 0xff) << 8;
+    parent->wait_code =
+        child->exit_signal != 0 ? CLD_KILLED : CLD_EXITED;
+    parent->wait_event_status =
+        child->exit_signal != 0 ? child->exit_signal : child->exit_code;
+    if (!consume) {
+      return pid;
+    }
     child->state = FORKABLE_STATE_FREE;
     child->pid = 0;
     child->parent_pid = 0;
     child->exit_code = 0;
+    child->exit_signal = 0;
+    child->stop_signal = 0;
+    child->stop_pending = 0;
+    child->continue_pending = 0;
     return pid;
   }
   return 0;
 }
 
-static int count_children(int pid) {
+static int count_waitable_children(forkable_process_t *parent) {
   int count = 0;
   for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
     forkable_process_t *child = &forkable_processes[index];
-    if (child->state != FORKABLE_STATE_FREE && child->parent_pid == pid) {
+    if (child->state == FORKABLE_STATE_FREE) {
+      continue;
+    }
+    if (child_matches_wait(parent, child)) {
       count++;
     }
   }
@@ -681,7 +956,8 @@ static void wake_waiting_parent(int parent_pid) {
     if (!parent->wait_active) {
       return;
     }
-    int reaped = try_reap_child(parent);
+    int consume = (parent->wait_options & FORKABLE_WNOWAIT) == 0;
+    int reaped = collect_child_event(parent, consume);
     if (reaped != 0) {
       parent->wait_result = reaped;
       parent->wait_active = 0;
@@ -692,9 +968,70 @@ static void wake_waiting_parent(int parent_pid) {
   }
 }
 
+// A parent that installed a SIGCHLD handler hears about every child event. The
+// bit is recorded whether or not the mask blocks the signal, so a parent that
+// blocks SIGCHLD can read it back with sigpending and see the handler run when
+// it lifts the mask. A parent with the default action and the signal unblocked
+// hears nothing, because the delivery point drops the bit at once, which is the
+// same observation Linux gives. A blocked signal stays pending even with the
+// default action, so a parent without a handler can still take it with sigwait.
+// The ignored form discards the signal. The collect happens before the signal is
+// recorded, so the handler runs with the wait result in place and cannot turn a
+// completed waitpid into EINTR.
+static void notify_child_event(int child_index, int code, int status) {
+  forkable_process_t *child = &forkable_processes[child_index];
+  int parent_pid = child->parent_pid;
+  if (parent_pid <= 0) {
+    return;
+  }
+  int parent = find_process(parent_pid);
+  if (parent < 0) {
+    return;
+  }
+  forkable_process_t *target = &forkable_processes[parent];
+  void *handler = target->signal_handler[FORKABLE_SIGCHLD];
+  if (handler == (void *)FORKABLE_SIG_IGN) {
+    return;
+  }
+  if (handler == (void *)FORKABLE_SIG_DFL &&
+      (target->signal_blocked & (1ull << FORKABLE_SIGCHLD)) == 0) {
+    return;
+  }
+  record_signal(parent, FORKABLE_SIGCHLD, child->pid, code, status);
+}
+
+static void notify_child_exit(int child_index, int signal_number) {
+  forkable_process_t *child = &forkable_processes[child_index];
+  notify_child_event(child_index, signal_number != 0 ? CLD_KILLED : CLD_EXITED,
+                     signal_number != 0 ? signal_number : child->exit_code);
+}
+
+// exit ends one process. The frame parked on the exit suspend stays in the
+// table untouched, because the scheduler never resumes a process in the exited
+// state. The code keeps its low byte, the width the wait status carries.
+static void end_process(int index, int code) {
+  forkable_process_t *process = &forkable_processes[index];
+  if (process->state == FORKABLE_STATE_EXITED) {
+    return;
+  }
+  process->exit_code = code & 0xff;
+  process->exit_signal = 0;
+  // An ended child has no later state, so a stop the parent did not take yet is
+  // dropped with the exit.
+  process->stop_pending = 0;
+  process->state = FORKABLE_STATE_EXITED;
+  close_all_fds(index);
+  wake_waiting_parent(process->parent_pid);
+  notify_child_exit(index, 0);
+}
+
 // The pristine copy is the state before any frame exists, so an exec can hand
 // the new program the data segment its own static initializers describe.
 void forkable_kernel_init(void) {
+  // The ramp that follows runs in process zero, so a registration or a
+  // descriptor it installs has to land in that entry even when an earlier run
+  // of the same instance left the window elsewhere.
+  forkable_current = 0;
   build_static_gaps();
   memcpy(forkable_pristine, forkable_active, FORKABLE_IMAGE_SIZE);
   forkable_pristine_offset = forkable_active_offset;
@@ -1215,6 +1552,96 @@ static void report_errno(int value) {
   }
 }
 
+// The kernel measures a timeout with the libc monotonic clock, the same reading
+// poll, select and sigtimedwait share. A bare bitcode probe links without libc,
+// so the reference is weak and a module without the symbol never expires a
+// deadline; every module that emcc links has it.
+extern int clock_gettime(clockid_t clock, struct timespec *value)
+    __attribute__((weak));
+
+static long long wait_clock_milliseconds(void) {
+  if (clock_gettime == 0) {
+    return -1;
+  }
+  struct timespec value;
+  if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) {
+    return -1;
+  }
+  return (long long)value.tv_sec * 1000 + value.tv_nsec / 1000000;
+}
+
+// One conversion for the three calls that take a timeout. poll passes an int,
+// select a timeval pointer and sigtimedwait a timespec pointer. A negative
+// result is no limit, and a zero result is a single check with no wait.
+static long long poll_timeout_milliseconds(int timeout) {
+  return timeout < 0 ? -1 : (long long)timeout;
+}
+
+static long long timeval_timeout_milliseconds(const void *timeout) {
+  if (timeout == 0) {
+    return -1;
+  }
+  // Emscripten uses a 64 bit time_t, so the microseconds sit at the offset the
+  // struct gives them and not at the second word of the object.
+  const struct timeval *value = (const struct timeval *)timeout;
+  if (value->tv_sec < 0 || value->tv_usec < 0) {
+    return -1;
+  }
+  long long milliseconds =
+      (long long)value->tv_sec * 1000 + value->tv_usec / 1000;
+  if (milliseconds == 0 && (value->tv_sec != 0 || value->tv_usec != 0)) {
+    return 1;
+  }
+  return milliseconds;
+}
+
+static long long timespec_timeout_milliseconds(const void *timeout) {
+  if (timeout == 0) {
+    return -1;
+  }
+  // tv_nsec follows a 64 bit tv_sec, so the layout of the caller struct is what
+  // the conversion reads instead of a fixed second word.
+  const struct timespec *value = (const struct timespec *)timeout;
+  if (value->tv_sec < 0 || value->tv_nsec < 0) {
+    return -1;
+  }
+  long long milliseconds =
+      (long long)value->tv_sec * 1000 + value->tv_nsec / 1000000;
+  if (milliseconds == 0 && (value->tv_sec != 0 || value->tv_nsec != 0)) {
+    return 1;
+  }
+  return milliseconds;
+}
+
+// A wait that has a limit records the instant it gives up. A module without a
+// clock leaves the field clear, so the call parks with no deadline instead of
+// expiring at once.
+static void wait_deadline_start(forkable_process_t *process,
+                                long long milliseconds) {
+  process->wait_timed = 0;
+  process->wait_deadline = 0;
+  if (milliseconds <= 0) {
+    return;
+  }
+  long long now = wait_clock_milliseconds();
+  if (now < 0) {
+    return;
+  }
+  process->wait_deadline = now + milliseconds;
+  process->wait_timed = 1;
+}
+
+static int wait_deadline_reached(forkable_process_t *process) {
+  if (!process->wait_timed || process->wait_deadline == 0) {
+    return 0;
+  }
+  long long now = wait_clock_milliseconds();
+  if (now < 0) {
+    return 0;
+  }
+  return now >= process->wait_deadline;
+}
+
 static int strings_equal(const char *left, const char *right) {
   while (*left != 0 && *left == *right) {
     left++;
@@ -1667,20 +2094,103 @@ int forkable_kernel_host_file_hold(int slot, int delta) {
   return file->open_count;
 }
 
-// A sigset_t is a bit array whose first word holds the low signals, which is
-// where the four modelled numbers live. The kernel reads and writes that word
-// through memcpy, so it does not depend on the struct layout or its alignment.
-static unsigned int read_signal_set(const void *set) {
-  unsigned int word = 0;
-  memcpy(&word, set, sizeof word);
+// A sigset_t is a bit array whose low two words hold signals one through
+// sixty four. The kernel reads and writes those words through memcpy, so it
+// does not depend on the struct layout or its alignment. A real time number
+// lives in the second word, which is why both words are covered now.
+static unsigned long long read_signal_set(const void *set) {
+  unsigned int words[2] = {0, 0};
+  memcpy(words, set, sizeof words);
+  unsigned long long value = ((unsigned long long)words[1] << 32) | words[0];
   // A sigset_t bit is numbered from one, a kernel bit from zero.
-  return (word << 1) & FORKABLE_SIGNAL_MASK;
+  return (value << 1) & FORKABLE_SIGNAL_MASK;
 }
 
-static void write_signal_set(void *set, unsigned int value) {
-  unsigned int word = (value >> 1) & (FORKABLE_SIGNAL_MASK >> 1);
+static void write_signal_set(void *set, unsigned long long value) {
+  unsigned long long shifted = (value >> 1) & (FORKABLE_SIGNAL_MASK >> 1);
+  unsigned int words[2];
+  words[0] = (unsigned int)(shifted & 0xffffffffull);
+  words[1] = (unsigned int)(shifted >> 32);
   memset(set, 0, sizeof(sigset_t));
-  memcpy(set, &word, sizeof word);
+  memcpy(set, words, sizeof words);
+}
+
+static int is_real_time_signal(int number) {
+  return number >= FORKABLE_SIG_RT_FIRST;
+}
+
+// The pending mask is derived from the queue, so the two can never disagree.
+// A number stays set while any instance of it is queued.
+static void pending_mask_refresh(forkable_process_t *process) {
+  unsigned long long mask = 0;
+  for (int slot = 0; slot < process->signal_queue_count; slot++) {
+    int number = process->signal_queue[slot].number;
+    if (number > 0 && number < FORKABLE_SIGNAL_SLOTS) {
+      mask |= 1ull << number;
+    }
+  }
+  process->signal_pending = mask;
+}
+
+// A standard signal stays one instance while it is queued, which is the rule a
+// single pending bit already carried. A real time signal appends every instance
+// it was sent with, so three sends are three takes. A full queue drops the
+// newest instance instead of overwriting one the caller has not taken.
+static int enqueue_signal_instance(forkable_process_t *process, int number,
+                                   int sender_pid, int code, int status) {
+  if (number <= 0 || number >= FORKABLE_SIGNAL_SLOTS) {
+    return 0;
+  }
+  if (!is_real_time_signal(number)) {
+    for (int slot = 0; slot < process->signal_queue_count; slot++) {
+      if (process->signal_queue[slot].number == number) {
+        return 1;
+      }
+    }
+  }
+  if (process->signal_queue_count >= FORKABLE_SIGNAL_QUEUE) {
+    return 0;
+  }
+  forkable_signal_instance_t *instance =
+      &process->signal_queue[process->signal_queue_count++];
+  instance->number = number;
+  instance->sender_pid = sender_pid;
+  instance->code = code;
+  instance->status = status;
+  pending_mask_refresh(process);
+  return 1;
+}
+
+static void remove_signal_instance(forkable_process_t *process, int position) {
+  if (position < 0 || position >= process->signal_queue_count) {
+    return;
+  }
+  for (int slot = position; slot + 1 < process->signal_queue_count; slot++) {
+    process->signal_queue[slot] = process->signal_queue[slot + 1];
+  }
+  process->signal_queue_count--;
+  pending_mask_refresh(process);
+}
+
+// Every instance of one number leaves together when the signal is dropped
+// without a handler call.
+static void remove_signal_number(forkable_process_t *process, int number) {
+  int slot = 0;
+  while (slot < process->signal_queue_count) {
+    if (process->signal_queue[slot].number == number) {
+      remove_signal_instance(process, slot);
+      continue;
+    }
+    slot++;
+  }
+}
+
+// SIGKILL and SIGSTOP sit outside the handler table and the mask. A signal or
+// sigaction call for one of them is refused with EINVAL, and a mask that names
+// one keeps it out, which is the rule a caller can rely on with no handler
+// installed and the reason a killed child cannot be caught.
+static int is_uncatchable_signal(int number) {
+  return number == FORKABLE_SIGKILL || number == FORKABLE_SIGSTOP;
 }
 
 // sigaction fills the same table as signal. The handler mask is kept next to
@@ -1688,6 +2198,10 @@ static void write_signal_set(void *set, unsigned int value) {
 int forkable_kernel_sigaction(int number, const void *action, void *previous) {
   forkable_process_t *process = &forkable_processes[forkable_current];
   if (!is_modelled_signal(number)) {
+    return -1;
+  }
+  if (is_uncatchable_signal(number)) {
+    report_errno(FORKABLE_EINVAL);
     return -1;
   }
   if (previous != 0) {
@@ -1707,6 +2221,23 @@ int forkable_kernel_sigaction(int number, const void *action, void *previous) {
   return 0;
 }
 
+// A handler that calls sigreturn asks the kernel to restore the mask its frame
+// carries. A copied frame has no trampoline to unwind, so the call records the
+// request and the handler still returns to the kernel, which then applies the
+// mask the handler wrote into the frame. A pointer that does not carry the magic
+// is refused, so a caller cannot make the kernel read an object it does not own.
+int forkable_kernel_sigreturn(const void *frame) {
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  const forkable_signal_frame_t *context =
+      (const forkable_signal_frame_t *)frame;
+  if (frame == 0 || context->magic != FORKABLE_SIGFRAME_MAGIC) {
+    report_errno(FORKABLE_EINVAL);
+    return -1;
+  }
+  process->sigreturn_pending = 1;
+  return 0;
+}
+
 // sigsuspend swaps the mask and parks until a signal arrives. The request
 // records the mask to restore, and the turn that delivers the handler puts the
 // old mask back.
@@ -1722,16 +2253,18 @@ int forkable_kernel_sigsuspend_result(void) {
   return forkable_processes[forkable_current].io_result;
 }
 
-// Only the low sixteen bits of the set matter, because only four signals are
-// modelled. Reading the mask with the compiler layout keeps the caller's
-// sigset_t untouched.
+// Only the numbers the table can name matter. Reading the mask with the
+// compiler layout keeps the caller's sigset_t untouched.
 int forkable_kernel_sigprocmask(int how, const void *set, void *previous) {
   forkable_process_t *process = &forkable_processes[forkable_current];
   if (previous != 0) {
     write_signal_set(previous, process->signal_blocked);
   }
   if (set != 0) {
-    unsigned int incoming = read_signal_set(set);
+    unsigned long long incoming = read_signal_set(set);
+    // A mask cannot hold back SIGKILL or SIGSTOP, so the two bits are dropped
+    // from whatever the caller named instead of being stored.
+    incoming &= ~((1ull << FORKABLE_SIGKILL) | (1ull << FORKABLE_SIGSTOP));
     if (how == FORKABLE_SIG_BLOCK) {
       process->signal_blocked |= incoming;
     } else if (how == FORKABLE_SIG_UNBLOCK) {
@@ -1745,6 +2278,101 @@ int forkable_kernel_sigprocmask(int how, const void *set, void *previous) {
   return 0;
 }
 
+// sigpending reports the mask the process keeps for a later turn. The set holds
+// every recorded bit, including the ones the mask blocks, because a caller uses
+// the call to learn whether a blocked signal is still waiting. A delivery takes
+// the bits out of the mask before the handler runs, so a handler that calls
+// sigpending sees only what arrived during the handler.
+int forkable_kernel_sigpending(void *set) {
+  if (set == 0) {
+    return -1;
+  }
+  write_signal_set(set, forkable_processes[forkable_current].signal_pending);
+  return 0;
+}
+
+// sigwait, sigwaitinfo and sigtimedwait park the frame until one of the signals
+// in the set is pending. The request keeps the set, the two output pointers, the
+// timeout pointer and which of the three calls asked, because the return value
+// differs. sigwait reports zero and stores the number, sigwaitinfo reports the
+// number and fills a siginfo_t, and sigtimedwait reports the number, fills the
+// structure and gives up with EAGAIN when the deadline passes.
+void forkable_kernel_request_sigwait(const void *set, void *number, void *info,
+                                     const void *timeout, int kind) {
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  process->signal_wait_set = set != 0 ? read_signal_set(set) : 0;
+  process->signal_wait_number = number;
+  process->signal_wait_info = info;
+  process->signal_wait_timeout = timeout;
+  process->signal_wait_kind = kind;
+  process->signal_wait_result = -1;
+  process->wait_timed = 0;
+  process->wait_deadline = 0;
+  process->io_mode = FORKABLE_IO_SIGWAIT;
+}
+
+int forkable_kernel_sigwait_result(void) {
+  return forkable_processes[forkable_current].signal_wait_result;
+}
+
+// A pending signal the set names is the one the call returns. The lowest
+// pending number wins, and inside that number the instance that arrived first
+// leaves the queue. Removing the instance is what makes the call consume the
+// signal, so a later sigpending no longer reports it and no handler runs for it.
+// The caller is the one that returns, not the default action.
+static int take_waited_signal(forkable_process_t *process,
+                              forkable_signal_instance_t *taken) {
+  unsigned long long waiting = process->signal_pending & process->signal_wait_set;
+  if (waiting == 0) {
+    return 0;
+  }
+  int number = 0;
+  while ((waiting & (1ull << number)) == 0) {
+    number++;
+  }
+  for (int slot = 0; slot < process->signal_queue_count; slot++) {
+    if (process->signal_queue[slot].number != number) {
+      continue;
+    }
+    *taken = process->signal_queue[slot];
+    remove_signal_instance(process, slot);
+    return number;
+  }
+  return 0;
+}
+
+// A delivery takes the oldest instance of one number. A standard signal has at
+// most one, and a real time number leaves the rest for the next turn.
+static int take_signal_number(forkable_process_t *process, int number,
+                              forkable_signal_instance_t *taken) {
+  for (int slot = 0; slot < process->signal_queue_count; slot++) {
+    if (process->signal_queue[slot].number != number) {
+      continue;
+    }
+    *taken = process->signal_queue[slot];
+    remove_signal_instance(process, slot);
+    return 1;
+  }
+  return 0;
+}
+
+// The 128 byte siginfo_t keeps the fields at the offsets the musl layout gives
+// them, and the four fields below are the ones an instance carries. Clearing
+// the object first is what a real kernel does with the rest of the union.
+static void fill_signal_info(const forkable_signal_instance_t *taken,
+                             void *info) {
+  memset(info, 0, sizeof(siginfo_t));
+  siginfo_t *detail = (siginfo_t *)info;
+  detail->si_signo = taken->number;
+  detail->si_errno = 0;
+  detail->si_code = taken->code;
+  if (taken->number == FORKABLE_SIGCHLD || taken->sender_pid != 0) {
+    detail->si_pid = taken->sender_pid;
+    detail->si_uid = 0;
+    detail->si_status = taken->status;
+  }
+}
+
 // The default action of the modelled signals ends the process with the shell
 // convention of 128 plus the signal number. The descriptor table is released so
 // the other end of a pipe sees the end of the stream.
@@ -1753,42 +2381,142 @@ static void end_process_with_signal(int index, int number) {
   process->io_mode = FORKABLE_IO_NONE;
   process->wait_active = 0;
   process->exit_code = 128 + number;
+  process->exit_signal = number;
+  // A process that dies from a signal has no later state either, so an untaken
+  // stop or resume is dropped with it. A stopped child that is killed reports
+  // the kill and never the stop it was sitting in.
+  process->stop_signal = 0;
+  process->stop_pending = 0;
+  process->continue_pending = 0;
   close_all_fds(index);
   process->state = FORKABLE_STATE_EXITED;
   wake_waiting_parent(process->parent_pid);
+  notify_child_exit(index, number);
 }
 
+// The five standard numbers keep their meaning, and the real time range is
+// modelled with the same table, because a caller that wants a queue needs a
+// number that carries one. The three job control numbers only change the run
+// state of the target. Bit 64 of a sigset_t has no kernel bit in a 64 bit mask,
+// so the last real time number stays out.
 static int is_modelled_signal(int number) {
-  return number == FORKABLE_SIGUSR1 || number == FORKABLE_SIGUSR2 ||
-         number == FORKABLE_SIGPIPE || number == FORKABLE_SIGTERM;
+  if (number == FORKABLE_SIGKILL || number == FORKABLE_SIGUSR1 ||
+      number == FORKABLE_SIGUSR2 || number == FORKABLE_SIGPIPE ||
+      number == FORKABLE_SIGTERM || number == FORKABLE_SIGCHLD ||
+      number == FORKABLE_SIGCONT || number == FORKABLE_SIGSTOP ||
+      number == FORKABLE_SIGTSTP) {
+    return 1;
+  }
+  return is_real_time_signal(number) && number < FORKABLE_SIGNAL_SLOTS;
 }
 
-// Four signals share one table. A null handler is the default action, the
-// Emscripten SIG_IGN value is the ignored form and anything else is a function
-// the kernel calls at a turn boundary.
+// Every modelled signal shares one table. A null handler is the default action,
+// the Emscripten SIG_IGN value is the ignored form and anything else is a
+// function the kernel calls at a turn boundary.
 void *forkable_kernel_signal(int number, void *handler) {
   forkable_process_t *process = &forkable_processes[forkable_current];
   if (!is_modelled_signal(number)) {
     return (void *)0;
+  }
+  if (is_uncatchable_signal(number)) {
+    report_errno(FORKABLE_EINVAL);
+    return (void *)-1;
   }
   void *previous = process->signal_handler[number];
   process->signal_handler[number] = handler;
   return previous;
 }
 
-// A signal is recorded and delivered at a turn of the target, because a handler
-// only makes sense in the target image. An ignored signal changes nothing. A
-// blocked process and a process parked on a host request are both made runnable
-// so the delivery happens soon; the parked request keeps its state, so the
-// delivery interrupts it.
-static void send_signal(int index, int number) {
+// A stop takes the process out of the run queue and leaves its frame parked
+// where it is. SIGSTOP and SIGTSTP cannot be caught, blocked or ignored, so the
+// call never reaches the handler table or the pending queue. The parent gets a
+// CLD_STOPPED event, which a waitpid with WUNTRACED or a waitid with WSTOPPED
+// takes as a stopped status.
+static int is_stop_signal(int number) {
+  return number == FORKABLE_SIGSTOP || number == FORKABLE_SIGTSTP;
+}
+
+static void stop_process(int index, int number) {
+  forkable_process_t *process = &forkable_processes[index];
+  if (process->state == FORKABLE_STATE_FREE ||
+      process->state == FORKABLE_STATE_EXITED ||
+      process->state == FORKABLE_STATE_EXEC) {
+    return;
+  }
+  process->state = FORKABLE_STATE_STOPPED;
+  process->stop_signal = number;
+  process->stop_pending = 1;
+  notify_child_event(index, CLD_STOPPED, number);
+  wake_waiting_parent(process->parent_pid);
+}
+
+// A continue puts a stopped process back in the run queue. A signal that did
+// not stop anything only records the event, which is what a parent that asked
+// for WCONTINUED sees. A stop the parent has not taken yet is dropped, because
+// the child is no longer in the stopped state that event described.
+static void continue_process(int index) {
+  forkable_process_t *process = &forkable_processes[index];
+  if (process->state == FORKABLE_STATE_FREE ||
+      process->state == FORKABLE_STATE_EXITED ||
+      process->state == FORKABLE_STATE_EXEC) {
+    return;
+  }
+  int resumed = process->state == FORKABLE_STATE_STOPPED;
+  if (resumed) {
+    process->state = FORKABLE_STATE_RUNNABLE;
+    queue_push(index);
+  }
+  process->stop_signal = 0;
+  process->stop_pending = 0;
+  process->continue_pending = 1;
+  notify_child_event(index, CLD_CONTINUED, FORKABLE_SIGCONT);
+  if (resumed) {
+    wake_waiting_parent(process->parent_pid);
+  }
+}
+
+// A signal is recorded as an instance and delivered at a turn of the target,
+// because a handler only makes sense in the target image. An ignored signal
+// changes nothing. A blocked process and a process parked on a host request are
+// both made runnable so the delivery happens soon; the parked request keeps its
+// state, so the delivery interrupts it. The three job control numbers take the
+// stop and resume path instead, and a continue still queues an instance when a
+// handler is installed for it.
+static void record_signal(int index, int number, int sender_pid, int code,
+                          int status) {
   forkable_process_t *target = &forkable_processes[index];
+  if (number <= 0 || number >= FORKABLE_SIGNAL_SLOTS) {
+    return;
+  }
+  if (target->state == FORKABLE_STATE_EXITED ||
+      target->state == FORKABLE_STATE_FREE) {
+    return;
+  }
+  // SIGKILL is the one signal no table and no mask can hold back. It ends the
+  // process at the point of delivery, so a stopped target leaves the run queue
+  // and its untaken stop event is replaced by the kill. The parent then reports
+  // CLD_KILLED from both waitpid and waitid, the way Linux reports a killed
+  // child and never the stop it was sitting in.
+  if (number == FORKABLE_SIGKILL) {
+    end_process_with_signal(index, FORKABLE_SIGKILL);
+    return;
+  }
+  if (is_stop_signal(number)) {
+    stop_process(index, number);
+    return;
+  }
+  if (number == FORKABLE_SIGCONT) {
+    continue_process(index);
+    if (target->signal_handler[number] == (void *)FORKABLE_SIG_IGN) {
+      return;
+    }
+    enqueue_signal_instance(target, number, sender_pid, code, status);
+    return;
+  }
   if (target->signal_handler[number] == (void *)FORKABLE_SIG_IGN) {
     return;
   }
-  target->signal_pending |= 1u << number;
-  if (target->state == FORKABLE_STATE_EXITED ||
-      target->state == FORKABLE_STATE_FREE) {
+  if (!enqueue_signal_instance(target, number, sender_pid, code, status)) {
     return;
   }
   if (target->state == FORKABLE_STATE_BLOCKED ||
@@ -1796,6 +2524,13 @@ static void send_signal(int index, int number) {
     target->state = FORKABLE_STATE_RUNNABLE;
     queue_push(index);
   }
+}
+
+// A signal this instance sends keeps the sender of the open process. SIGCHLD
+// carries the child that ended instead, written by notify_child_exit.
+static void send_signal(int index, int number) {
+  record_signal(index, number, forkable_processes[forkable_current].pid,
+                SI_USER, 0);
 }
 
 // A signal that reaches a process in another instance is carried by the host.
@@ -1817,6 +2552,11 @@ static int find_process(int pid);
 
 // kill reports whether the target exists. The delivery is deferred, so the
 // caller sees 0 as soon as the signal is accepted.
+// A group target names every process whose pgid matches, which is what a shell
+// uses to end a job. A pid of zero names the caller group, minus one names every
+// process but the caller and the init process, and any other negative pid names
+// that group. Permission is not modelled, because every process in one instance
+// is the same user.
 int forkable_kernel_kill(int pid, int number) {
   if (number == 0) {
     return find_process(pid) >= 0 ? 0 : -1;
@@ -1824,19 +2564,135 @@ int forkable_kernel_kill(int pid, int number) {
   if (!is_modelled_signal(number)) {
     return -1;
   }
-  int index = find_process(pid);
-  if (index < 0) {
-    return -1;
-  }
-  // An exec'd process lives in the other instance, which has its own table.
-  if (forkable_processes[index].state == FORKABLE_STATE_EXEC) {
-    forkable_remote_signal_pending = 1;
-    forkable_remote_signal_pid = pid;
-    forkable_remote_signal_number = number;
+  if (pid > 0) {
+    int index = find_process(pid);
+    if (index < 0) {
+      report_errno(FORKABLE_ESRCH);
+      return -1;
+    }
+    // An exec'd process lives in the other instance, which has its own table.
+    if (forkable_processes[index].state == FORKABLE_STATE_EXEC) {
+      forkable_remote_signal_pending = 1;
+      forkable_remote_signal_pid = pid;
+      forkable_remote_signal_number = number;
+      return 0;
+    }
+    send_signal(index, number);
     return 0;
   }
-  send_signal(index, number);
+  int caller = forkable_current;
+  int group = pid == 0 ? forkable_processes[caller].pgid
+                       : (pid == -1 ? -1 : -pid);
+  int delivered = 0;
+  for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
+    forkable_process_t *target = &forkable_processes[index];
+    if (target->state == FORKABLE_STATE_FREE ||
+        target->state == FORKABLE_STATE_EXITED ||
+        target->state == FORKABLE_STATE_EXEC) {
+      continue;
+    }
+    if (group == -1) {
+      // The caller and the init process are outside a broadcast, the way a real
+      // kernel refuses to signal init.
+      if (index == caller || target->pid == 1) {
+        continue;
+      }
+    } else if (target->pgid != group) {
+      continue;
+    }
+    send_signal(index, number);
+    delivered = 1;
+  }
+  if (!delivered) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
   return 0;
+}
+
+int forkable_kernel_getpgrp(void) {
+  return forkable_processes[forkable_current].pgid;
+}
+
+// A pid of zero names the caller, the same way a real call does.
+int forkable_kernel_getpgid(int pid) {
+  int index = pid == 0 ? forkable_current : find_process(pid);
+  if (index < 0) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
+  return forkable_processes[index].pgid;
+}
+
+int forkable_kernel_getsid(int pid) {
+  int index = pid == 0 ? forkable_current : find_process(pid);
+  if (index < 0) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
+  return forkable_processes[index].session;
+}
+
+// A process may join a group in its own session, and a session leader may not
+// change group at all. A group named by the target pid itself is always allowed,
+// which is how a shell creates one before the child has run.
+int forkable_kernel_setpgid(int pid, int pgid) {
+  forkable_process_t *caller = &forkable_processes[forkable_current];
+  int index = pid == 0 ? forkable_current : find_process(pid);
+  if (index < 0) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
+  forkable_process_t *target = &forkable_processes[index];
+  if (target->state == FORKABLE_STATE_FREE ||
+      target->state == FORKABLE_STATE_EXITED) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
+  if (index != forkable_current && target->parent_pid != caller->pid) {
+    report_errno(FORKABLE_ESRCH);
+    return -1;
+  }
+  int group = pgid == 0 ? target->pid : pgid;
+  if (group <= 0) {
+    report_errno(FORKABLE_EINVAL);
+    return -1;
+  }
+  if (target->session == target->pid) {
+    report_errno(FORKABLE_EPERM);
+    return -1;
+  }
+  int member = 0;
+  for (int slot = 0; slot < FORKABLE_MAX_PROCESSES; slot++) {
+    forkable_process_t *other = &forkable_processes[slot];
+    if (other->state == FORKABLE_STATE_FREE) {
+      continue;
+    }
+    if (other->pgid == group && other->session == target->session) {
+      member = 1;
+      break;
+    }
+  }
+  if (!member && group != target->pid) {
+    report_errno(FORKABLE_EPERM);
+    return -1;
+  }
+  target->pgid = group;
+  return 0;
+}
+
+// A session leader cannot start a session, so the call is for a child that
+// inherited its parent group. The caller becomes the leader of a fresh session
+// and of a group with its own pid.
+int forkable_kernel_setsid(void) {
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  if (process->pid == process->session) {
+    report_errno(FORKABLE_EPERM);
+    return -1;
+  }
+  process->session = process->pid;
+  process->pgid = process->pid;
+  return process->pid;
 }
 
 int forkable_kernel_remote_signal_pid(void) { return forkable_remote_signal_pid; }
@@ -1854,39 +2710,84 @@ int forkable_kernel_raise(int number) {
 // request the process was parked on reports minus one, the same way an
 // interrupted blocking call does.
 // A masked signal stays pending, so the process keeps it until sigprocmask
-// unblocks it. Only the deliverable bits are taken out of the mask here.
-static unsigned int deliverable_signals(int index) {
+// unblocks it. Only the deliverable bits are reported here.
+static unsigned long long deliverable_signals(int index) {
   forkable_process_t *process = &forkable_processes[index];
   return process->signal_pending & ~process->signal_blocked;
 }
 
+// One turn delivers at most one instance of a number. A standard signal only
+// ever has one queued, and a real time number that was sent several times
+// leaves the rest behind for the next turn, because the handler runs once per
+// delivery on a real kernel too.
 static int deliver_pending_signals(int index) {
   forkable_process_t *process = &forkable_processes[index];
-  unsigned int deliverable = deliverable_signals(index);
+  unsigned long long deliverable = deliverable_signals(index);
   if (deliverable == 0) {
     return 1;
   }
-  process->signal_pending &= process->signal_blocked;
   int restart = 1;
   int delivered = 0;
   for (int number = 0; number < FORKABLE_SIGNAL_SLOTS; number++) {
-    if ((deliverable & (1u << number)) == 0) {
+    if ((deliverable & (1ull << number)) == 0) {
       continue;
     }
     void *handler = process->signal_handler[number];
     if (handler == (void *)FORKABLE_SIG_IGN) {
+      remove_signal_number(process, number);
       continue;
     }
     if (handler == (void *)FORKABLE_SIG_DFL) {
+      // SIGCHLD is the one modelled signal whose default action is ignore, so
+      // the instances are dropped instead of ending the parent. SIGCONT has
+      // already resumed the target when it was recorded, so its instance only
+      // exists for a handler and is dropped the same way.
+      if (number == FORKABLE_SIGCHLD || number == FORKABLE_SIGCONT) {
+        remove_signal_number(process, number);
+        continue;
+      }
+      remove_signal_number(process, number);
       end_process_with_signal(index, number);
       return 0;
     }
+    forkable_signal_instance_t taken;
+    if (!take_signal_number(process, number, &taken)) {
+      continue;
+    }
     // The running handler blocks its own signal and the mask from sigaction.
-    unsigned int saved = process->signal_blocked;
-    process->signal_blocked |= (1u << number) |
-                               process->signal_handler_mask[number];
-    ((void (*)(int))handler)(number);
-    process->signal_blocked = saved;
+    unsigned long long saved = process->signal_blocked;
+    unsigned long long running = saved | (1ull << number) |
+                                 process->signal_handler_mask[number];
+    process->signal_blocked = running;
+    // A three argument handler gets the structure the take filled and the frame
+    // the kernel keeps for it. A one argument handler gets the number alone.
+    process->signal_frame.magic = FORKABLE_SIGFRAME_MAGIC;
+    process->signal_frame.flags = (unsigned int)process->signal_flags[number];
+    process->signal_frame.parked_kind = (unsigned int)process->io_mode;
+    process->signal_frame.number = (unsigned int)number;
+    process->signal_frame.saved_low = (unsigned int)(saved & 0xffffffffull);
+    process->signal_frame.saved_high = (unsigned int)(saved >> 32);
+    process->signal_frame.handler_low = (unsigned int)(running & 0xffffffffull);
+    process->signal_frame.handler_high = (unsigned int)(running >> 32);
+    process->sigreturn_pending = 0;
+    if ((process->signal_flags[number] & FORKABLE_SA_SIGINFO) != 0) {
+      siginfo_t detail;
+      fill_signal_info(&taken, &detail);
+      ((void (*)(int, void *, void *))handler)(number, &detail,
+                                               &process->signal_frame);
+    } else {
+      ((void (*)(int))handler)(number);
+    }
+    // A handler that called sigreturn chooses the mask that follows it. One that
+    // returned normally gets the mask from before the delivery back.
+    if (process->sigreturn_pending) {
+      process->signal_blocked =
+          ((unsigned long long)process->signal_frame.handler_high << 32) |
+          process->signal_frame.handler_low;
+    } else {
+      process->signal_blocked = saved;
+    }
+    process->sigreturn_pending = 0;
     delivered = 1;
     if ((process->signal_flags[number] & FORKABLE_SA_RESTART) == 0) {
       restart = 0;
@@ -2542,10 +3443,155 @@ void forkable_kernel_request_wait(int target, int *status, int options) {
   process->wait_active = 1;
   process->wait_target = target;
   process->wait_options = options;
+  // A negative id type marks a waitpid request, which reports a status word and
+  // accepts a stop only through WUNTRACED.
+  process->wait_idtype = -1;
+  process->wait_info = 0;
+  process->wait_code = 0;
+  process->wait_event_status = 0;
+}
+
+// waitid names a child by id type instead of a pid and reports into a siginfo_t.
+// The request keeps the structure pointer and the option bits, and the
+// completion fills the structure from the event the turn collected.
+void forkable_kernel_request_waitid(int idtype, int id, void *info,
+                                    int options) {
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  process->wait_active = 1;
+  process->wait_idtype = idtype;
+  // A pid type names one child, a group type turns into the negative target the
+  // collector already understands, and every other type matches every child.
+  if (idtype == FORKABLE_P_PID) {
+    process->wait_target = id;
+  } else if (idtype == FORKABLE_P_PGID) {
+    process->wait_target = -id;
+  } else {
+    process->wait_target = -1;
+  }
+  process->wait_options = options;
+  process->wait_info = info;
+  process->wait_code = 0;
+  process->wait_event_status = 0;
 }
 
 int forkable_kernel_wait_result(void) {
   return forkable_processes[forkable_current].wait_result;
+}
+
+// The structure belongs to the waiting frame and the write happens while its
+// image is active. An event carries the child pid, the code and the status the
+// waitid caller reads, and a call that found nothing leaves a cleared structure
+// behind, which is what a WNOHANG form reports.
+void forkable_kernel_wait_info(void *info) {
+  if (info == 0) {
+    return;
+  }
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  memset(info, 0, sizeof(siginfo_t));
+  if (process->wait_result <= 0) {
+    return;
+  }
+  siginfo_t *detail = (siginfo_t *)info;
+  detail->si_signo = FORKABLE_SIGCHLD;
+  detail->si_errno = 0;
+  detail->si_code = process->wait_code;
+  detail->si_pid = process->wait_result;
+  detail->si_uid = 0;
+  detail->si_status = process->wait_event_status;
+}
+
+// exit and _exit are rewritten into this request followed by a park the
+// scheduler never resumes. The request names no process because the ramp runs
+// before the first turn, so the loop applies it to the process in the window it
+// is driving. Only that process ends, which is what makes a child exit leave
+// its parent running while an exit in the root still ends the instance. The
+// second word is the flush flag, one for `exit` and zero for `_exit`.
+void forkable_kernel_request_exit(int code, int flush) {
+  forkable_exit_code = code;
+  forkable_exit_flush = flush;
+  forkable_exit_pending = 1;
+}
+
+// A module linked through emcc has libc, so the flush is a real call. It runs
+// while the exiting image is loaded, so the bytes come from that process copy
+// of the stdio state and reach the host stream directly, the same way an
+// unredirected printf in any process does.
+static void flush_exit_stdio(void) {
+  if (fflush != 0) {
+    fflush((void *)0);
+  }
+}
+
+// `atexit` and `__cxa_atexit` are rewritten into these two entries. The table
+// belongs to the process entry, so it travels with the fork copy the same way
+// the descriptor and signal tables do. A table in the libc static data would
+// look per process as well, but calling into it is not possible without a
+// strong reference to a libc internal, and a strong reference stops a bare
+// bitcode probe from linking at all.
+static int register_atexit_function(void *function, void *argument,
+                                    int takesArgument) {
+  forkable_process_t *process = &forkable_processes[forkable_current];
+  if (function == 0 || process->atexit_count >= FORKABLE_ATEXIT_MAX) {
+    return -1;
+  }
+  int slot = process->atexit_count++;
+  process->atexit_entries[slot].function = function;
+  process->atexit_entries[slot].argument = argument;
+  process->atexit_entries[slot].takes_argument = takesArgument;
+  return 0;
+}
+
+int forkable_kernel_atexit(void (*function)(void)) {
+  return register_atexit_function((void *)function, (void *)0, 0);
+}
+
+int forkable_kernel_cxa_atexit(void (*function)(void *), void *argument,
+                               void *dso) {
+  (void)dso;
+  return register_atexit_function((void *)function, argument, 1);
+}
+
+// The handlers run newest first, the order POSIX gives a single stack of
+// `atexit` and `__cxa_atexit` registrations, while the image of the exiting
+// process is loaded. A handler that registers another handler adds it to the
+// same table, and the loop picks it up because it reads the count each turn.
+// The two call shapes are kept apart because a wasm indirect call checks the
+// function type against the signature it is made with.
+static void run_exit_handlers(int index) {
+  forkable_process_t *process = &forkable_processes[index];
+  while (process->atexit_count > 0) {
+    int slot = process->atexit_count - 1;
+    forkable_atexit_entry_t entry = process->atexit_entries[slot];
+    process->atexit_count = slot;
+    process->atexit_entries[slot].function = 0;
+    process->atexit_entries[slot].argument = 0;
+    if (entry.takes_argument) {
+      ((void (*)(void *))entry.function)(entry.argument);
+    } else {
+      ((void (*)(void))entry.function)();
+    }
+  }
+}
+
+// The acceptance probe reads the root count after a child ended, which is what
+// shows the child run left the parent registrations in place. The count of the
+// process in the current window would name the child instead.
+int forkable_kernel_root_atexit_count(void) {
+  return forkable_processes[0].atexit_count;
+}
+
+// The exit request is consumed in one place, so the flush and the end of the
+// process cannot disagree about which name the caller used. `_exit` drops the
+// table without running it, the way the C library does.
+static void finish_exit(int index) {
+  int flush = forkable_exit_flush;
+  forkable_exit_flush = 0;
+  if (flush) {
+    run_exit_handlers(index);
+    flush_exit_stdio();
+  }
+  forkable_processes[index].atexit_count = 0;
+  end_process(index, forkable_exit_code);
 }
 
 // The status is handed back while the parent image is active, because the
@@ -2650,15 +3696,54 @@ int forkable_kernel_run(void *root) {
   void *ramp_io_write_set = forkable_processes[0].io_write_set;
   void *ramp_io_except_set = forkable_processes[0].io_except_set;
   void *ramp_io_timeout_pointer = forkable_processes[0].io_timeout_pointer;
+  unsigned long long ramp_signal_wait_set = forkable_processes[0].signal_wait_set;
+  void *ramp_signal_wait_number = forkable_processes[0].signal_wait_number;
+  void *ramp_signal_wait_info = forkable_processes[0].signal_wait_info;
+  const void *ramp_signal_wait_timeout =
+      forkable_processes[0].signal_wait_timeout;
+  int ramp_signal_wait_kind = forkable_processes[0].signal_wait_kind;
+  int ramp_signal_wait_result = forkable_processes[0].signal_wait_result;
+  long long ramp_wait_deadline = forkable_processes[0].wait_deadline;
+  int ramp_wait_timed = forkable_processes[0].wait_timed;
+  // A handler installed before the first turn belongs to process zero too. The
+  // reset clears every table, so the ramp table has to be carried across like
+  // the descriptors and the pending request.
+  void *ramp_signal_handler[FORKABLE_SIGNAL_SLOTS];
+  unsigned long long ramp_signal_handler_mask[FORKABLE_SIGNAL_SLOTS];
+  int ramp_signal_flags[FORKABLE_SIGNAL_SLOTS];
+  for (int number = 0; number < FORKABLE_SIGNAL_SLOTS; number++) {
+    ramp_signal_handler[number] = forkable_processes[0].signal_handler[number];
+    ramp_signal_handler_mask[number] =
+        forkable_processes[0].signal_handler_mask[number];
+    ramp_signal_flags[number] = forkable_processes[0].signal_flags[number];
+  }
+  unsigned int ramp_signal_blocked = forkable_processes[0].signal_blocked;
+  // A program that registers an exit handler before the first turn registers it
+  // in process zero, which the reset below clears.
+  int ramp_atexit_count = forkable_processes[0].atexit_count;
+  forkable_atexit_entry_t ramp_atexit_entries[FORKABLE_ATEXIT_MAX];
+  for (int slot = 0; slot < ramp_atexit_count; slot++) {
+    ramp_atexit_entries[slot] = forkable_processes[0].atexit_entries[slot];
+  }
   for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
     forkable_processes[index].state = FORKABLE_STATE_FREE;
     forkable_processes[index].slot = index;
     forkable_processes[index].exit_code = 0;
+    forkable_processes[index].pgid = 0;
+    forkable_processes[index].session = 0;
     forkable_processes[index].wait_active = 0;
     forkable_processes[index].wait_target = 0;
     forkable_processes[index].wait_options = 0;
     forkable_processes[index].wait_result = 0;
     forkable_processes[index].wait_status = 0;
+    forkable_processes[index].wait_idtype = -1;
+    forkable_processes[index].wait_info = 0;
+    forkable_processes[index].wait_code = 0;
+    forkable_processes[index].wait_event_status = 0;
+    forkable_processes[index].stop_signal = 0;
+    forkable_processes[index].stop_pending = 0;
+    forkable_processes[index].continue_pending = 0;
+    forkable_processes[index].exit_signal = 0;
     forkable_processes[index].io_mode = FORKABLE_IO_NONE;
     forkable_processes[index].io_result = 0;
     forkable_processes[index].signal_pending = 0;
@@ -2668,7 +3753,19 @@ int forkable_kernel_run(void *root) {
       forkable_processes[index].signal_handler_mask[number] = 0;
       forkable_processes[index].signal_flags[number] = 0;
     }
+    forkable_processes[index].signal_queue_count = 0;
     forkable_processes[index].signal_saved_blocked = 0;
+    forkable_processes[index].signal_wait_set = 0;
+    forkable_processes[index].signal_wait_number = 0;
+    forkable_processes[index].signal_wait_info = 0;
+    forkable_processes[index].signal_wait_timeout = 0;
+    forkable_processes[index].signal_wait_kind = 0;
+    forkable_processes[index].signal_wait_result = -1;
+    forkable_processes[index].signal_frame.magic = 0;
+    forkable_processes[index].sigreturn_pending = 0;
+    forkable_processes[index].wait_deadline = 0;
+    forkable_processes[index].wait_timed = 0;
+    forkable_processes[index].atexit_count = 0;
     for (int fd = 0; fd < FORKABLE_FD_MAX; fd++) {
       forkable_processes[index].fd_mode[fd] = 0;
       forkable_processes[index].fd_pipe[fd] = 0;
@@ -2704,6 +3801,25 @@ int forkable_kernel_run(void *root) {
     forkable_processes[0].io_write_set = ramp_io_write_set;
     forkable_processes[0].io_except_set = ramp_io_except_set;
     forkable_processes[0].io_timeout_pointer = ramp_io_timeout_pointer;
+    forkable_processes[0].signal_wait_set = ramp_signal_wait_set;
+    forkable_processes[0].signal_wait_number = ramp_signal_wait_number;
+    forkable_processes[0].signal_wait_info = ramp_signal_wait_info;
+    forkable_processes[0].signal_wait_timeout = ramp_signal_wait_timeout;
+    forkable_processes[0].signal_wait_kind = ramp_signal_wait_kind;
+    forkable_processes[0].signal_wait_result = ramp_signal_wait_result;
+    forkable_processes[0].wait_deadline = ramp_wait_deadline;
+    forkable_processes[0].wait_timed = ramp_wait_timed;
+  }
+  for (int number = 0; number < FORKABLE_SIGNAL_SLOTS; number++) {
+    forkable_processes[0].signal_handler[number] = ramp_signal_handler[number];
+    forkable_processes[0].signal_handler_mask[number] =
+        ramp_signal_handler_mask[number];
+    forkable_processes[0].signal_flags[number] = ramp_signal_flags[number];
+  }
+  forkable_processes[0].signal_blocked = ramp_signal_blocked;
+  forkable_processes[0].atexit_count = ramp_atexit_count;
+  for (int slot = 0; slot < ramp_atexit_count; slot++) {
+    forkable_processes[0].atexit_entries[slot] = ramp_atexit_entries[slot];
   }
   forkable_queue_head = 0;
   forkable_queue_tail = 0;
@@ -2722,6 +3838,7 @@ int forkable_kernel_run(void *root) {
   }
   forkable_debug_waits = 0;
   forkable_debug_arena_refused = 0;
+  forkable_root_result_word = 0;
   forkable_remote_signal_pending = 0;
   forkable_remote_signal_pid = 0;
   forkable_remote_signal_number = 0;
@@ -2736,6 +3853,10 @@ int forkable_kernel_run(void *root) {
 
   forkable_processes[0].pid = 1;
   forkable_processes[0].parent_pid = 0;
+  // The root starts as the leader of its own group and session, which is what a
+  // shell expects when it reads getpgrp and getsid on the first process.
+  forkable_processes[0].pgid = 1;
+  forkable_processes[0].session = 1;
   forkable_processes[0].state = FORKABLE_STATE_RUNNABLE;
   forkable_processes[0].depth = 1;
   forkable_processes[0].max_depth = 1;
@@ -2806,6 +3927,68 @@ static int count_runnable(void) {
   return count;
 }
 
+// A run whose only live processes are parked on a deadline would otherwise end
+// and hand control back with the timeout unresolved. The kernel waits here for
+// the earliest deadline instead, taking a host answer on every pass so a wake
+// still wins over the clock, and then queues every process whose limit passed.
+// A build with the sleep hook asks the embedder for the remaining time, so the
+// thread is off the clock until the timer fires and the loop makes one pass. A
+// build without it keeps the spin, because a copied frame has no other way to
+// wait. A module without a clock keeps the park.
+static int wait_for_expired_deadline(void) {
+  long long earliest = 0;
+  int waiting = 0;
+  for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
+    forkable_process_t *process = &forkable_processes[index];
+    if (process->state != FORKABLE_STATE_BLOCKED || !process->wait_timed ||
+        process->wait_deadline == 0) {
+      continue;
+    }
+    if (!waiting || process->wait_deadline < earliest) {
+      earliest = process->wait_deadline;
+    }
+    waiting = 1;
+  }
+  if (!waiting) {
+    return 0;
+  }
+  forkable_debug_wait_passes = 0;
+  forkable_debug_sleep_calls = 0;
+  forkable_debug_sleep_milliseconds = 0;
+  for (;;) {
+    forkable_debug_wait_passes++;
+    apply_poll_answer(poll_host_signal());
+    if (count_runnable() > 0) {
+      return 1;
+    }
+    long long now = wait_clock_milliseconds();
+    if (now < 0) {
+      return 0;
+    }
+    if (now >= earliest) {
+      break;
+    }
+    // One sleep for the whole remaining span. The embedder can cut it short
+    // when a wake arrives, and the next pass re-reads the clock either way, so
+    // a short sleep only costs one more pass.
+    sleep_host_milliseconds((int)(earliest - now));
+  }
+  int moved = 0;
+  for (int index = 0; index < FORKABLE_MAX_PROCESSES; index++) {
+    forkable_process_t *process = &forkable_processes[index];
+    if (process->state != FORKABLE_STATE_BLOCKED || !process->wait_timed) {
+      continue;
+    }
+    if (!wait_deadline_reached(process)) {
+      continue;
+    }
+    process->state = FORKABLE_STATE_RUNNABLE;
+    queue_push(index);
+    moved = 1;
+  }
+  return moved;
+}
+
 // A run that ends with every live process parked still asks the host once. An
 // answer that moves something lets the run continue inside the same call, so a
 // host does not have to resume again for a wake it already sent. The retry count
@@ -2828,7 +4011,17 @@ static int drive_turns(void) {
 
 static int run_turns(void) {
   int window = -1;
-  while ((window = queue_pop()) >= 0) {
+  for (;;) {
+    window = queue_pop();
+    if (window < 0) {
+      // Nothing is runnable. A process parked on a deadline gets one more turn
+      // once the limit passes, so the wait reports its timeout instead of the
+      // run ending with every process parked.
+      if (wait_for_expired_deadline()) {
+        continue;
+      }
+      break;
+    }
     // A step run hands control back between turns, so the host can deliver a
     // signal into an instance that is in the middle of its own run.
     if (forkable_turn_budget == 0) {
@@ -2848,6 +4041,14 @@ static int run_turns(void) {
     }
     forkable_current = window;
     load_image(window);
+
+    // An exit reached the kernel from the ramp, which runs before the first
+    // turn. The request names no process, so it lands on the one in the window.
+    if (forkable_exit_pending) {
+      forkable_exit_pending = 0;
+      finish_exit(window);
+      continue;
+    }
 
     // A pending signal is delivered before the frame is resumed, so a handler
     // runs in this image and a request the frame is parked on reports minus
@@ -2892,6 +4093,14 @@ static int run_turns(void) {
     if (!forkable_fork_pending && !forkable_frame_done(frame) &&
         process->io_mode == FORKABLE_IO_NONE) {
       forkable_frame_resume(frame);
+      // An exit from inside the frame leaves the park in place and the request
+      // pending. The process ends here, so no image is saved and no later turn
+      // resumes the parked frame.
+      if (forkable_exit_pending) {
+        forkable_exit_pending = 0;
+        finish_exit(window);
+        continue;
+      }
     }
     save_image(window);
 
@@ -3003,8 +4212,13 @@ static int run_turns(void) {
       process->depth = 1;
       process->max_depth = 1;
       process->stack[0] = new_root;
+      // The program image is replaced, so a registration made by the program
+      // that called exec has no function left to run.
+      process->atexit_count = 0;
       // An exec resets every caught signal to its default action. The signal
-      // mask is kept, the same way a real exec keeps it.
+      // mask is kept, the same way a real exec keeps it, and a signal that was
+      // pending is dropped with the image that was waiting for it.
+      process->signal_queue_count = 0;
       process->signal_pending = 0;
       for (int number = 0; number < FORKABLE_SIGNAL_SLOTS; number++) {
         process->signal_handler[number] = (void *)FORKABLE_SIG_DFL;
@@ -3013,6 +4227,54 @@ static int run_turns(void) {
       }
       save_image(window);
       queue_push(window);
+      continue;
+    }
+
+    // sigwait resolves here, in the image of the waiting process, because the
+    // output pointers and the set belong to it. A call that finds nothing in
+    // the set parks, and record_signal makes it runnable when a matching signal
+    // is recorded. sigtimedwait is the one form with a limit. A zero timeout
+    // checks once and reports EAGAIN, a null timeout waits like sigwait, and a
+    // positive timeout records a deadline that the turn behind it completes.
+    if (process->io_mode == FORKABLE_IO_SIGWAIT) {
+      forkable_signal_instance_t taken;
+      int number = take_waited_signal(process, &taken);
+      if (number != 0) {
+        if (process->signal_wait_number != 0) {
+          *(int *)process->signal_wait_number = number;
+        }
+        if (process->signal_wait_info != 0) {
+          fill_signal_info(&taken, process->signal_wait_info);
+        }
+        process->signal_wait_result =
+            process->signal_wait_kind != 0 ? number : 0;
+        process->wait_timed = 0;
+        process->wait_deadline = 0;
+        process->io_mode = FORKABLE_IO_NONE;
+        process->state = FORKABLE_STATE_RUNNABLE;
+        save_image(window);
+        queue_push(window);
+        continue;
+      }
+      if (process->signal_wait_kind == FORKABLE_SIGWAIT_TIMED) {
+        long long limit =
+            timespec_timeout_milliseconds(process->signal_wait_timeout);
+        if (limit == 0 || wait_deadline_reached(process)) {
+          process->signal_wait_result = -1;
+          process->wait_timed = 0;
+          process->wait_deadline = 0;
+          process->io_mode = FORKABLE_IO_NONE;
+          process->state = FORKABLE_STATE_RUNNABLE;
+          report_errno(FORKABLE_EAGAIN);
+          save_image(window);
+          queue_push(window);
+          continue;
+        }
+        if (limit > 0 && !process->wait_timed) {
+          wait_deadline_start(process, limit);
+        }
+      }
+      process->state = FORKABLE_STATE_BLOCKED;
       continue;
     }
 
@@ -3055,10 +4317,26 @@ static int run_turns(void) {
         }
         memcpy(slot + 6, &revents, sizeof revents);
       }
-      // A positive timeout has no clock to wait on here, so it parks the same
-      // way a negative one does.
+      // A timeout is measured with the same clock sigtimedwait uses. A call
+      // that finds nothing and has no limit parks until a descriptor changes,
+      // and one whose limit has passed reports zero events.
       if (ready > 0 || process->io_timeout == 0) {
         process->io_result = ready;
+        process->wait_timed = 0;
+        process->wait_deadline = 0;
+        process->io_mode = FORKABLE_IO_NONE;
+        save_image(window);
+        queue_push(window);
+        continue;
+      }
+      long long limit = poll_timeout_milliseconds(process->io_timeout);
+      if (limit > 0 && !process->wait_timed) {
+        wait_deadline_start(process, limit);
+      }
+      if (wait_deadline_reached(process)) {
+        process->io_result = 0;
+        process->wait_timed = 0;
+        process->wait_deadline = 0;
         process->io_mode = FORKABLE_IO_NONE;
         save_image(window);
         queue_push(window);
@@ -3095,16 +4373,22 @@ static int run_turns(void) {
           }
         }
       }
-      int wait = 0;
-      if (process->io_timeout_pointer != 0) {
-        int seconds = *(int *)process->io_timeout_pointer;
-        int microseconds = *((int *)process->io_timeout_pointer + 1);
-        wait = seconds != 0 || microseconds != 0;
+      // The timeval is converted once, and the deadline is measured with the
+      // clock poll and sigtimedwait also use. A call with no limit parks until
+      // a descriptor changes, and one whose limit has passed reports nothing
+      // ready with every bit cleared, which is what a real timeout returns.
+      long long limit = timeval_timeout_milliseconds(process->io_timeout_pointer);
+      if (ready == 0 && limit != 0) {
+        if (limit > 0 && !process->wait_timed) {
+          wait_deadline_start(process, limit);
+        }
+        if (!wait_deadline_reached(process)) {
+          process->state = FORKABLE_STATE_BLOCKED;
+          continue;
+        }
       }
-      if (ready == 0 && wait) {
-        process->state = FORKABLE_STATE_BLOCKED;
-        continue;
-      }
+      process->wait_timed = 0;
+      process->wait_deadline = 0;
       // The bit is cleared only when the call returns, because a blocked call
       // re-evaluates the original set on the next turn.
       for (int which = 0; which < 3; which++) {
@@ -3305,7 +4589,7 @@ static int run_turns(void) {
           process->io_mode = FORKABLE_IO_NONE;
           report_errno(FORKABLE_EPIPE);
           if (handler != (void *)FORKABLE_SIG_IGN) {
-            process->signal_pending |= 1u << FORKABLE_SIGPIPE;
+            record_signal(window, FORKABLE_SIGPIPE, 0, SI_USER, 0);
           }
           queue_push(window);
           continue;
@@ -3353,16 +4637,23 @@ static int run_turns(void) {
     }
 
     if (process->wait_active) {
-      int reaped = try_reap_child(process);
-      if (reaped != 0) {
-        process->wait_result = reaped;
+      // WNOWAIT reports an exit without taking it, so the slot and the event
+      // stay in place for the next call.
+      int consume = (process->wait_options & FORKABLE_WNOWAIT) == 0;
+      int found = collect_child_event(process, consume);
+      if (found != 0) {
+        process->wait_result = found;
         process->wait_active = 0;
         queue_push(window);
         continue;
       }
-      if (count_children(process->pid) == 0) {
+      if (count_waitable_children(process) == 0) {
         process->wait_result = -1;
         process->wait_active = 0;
+        report_errno(FORKABLE_ECHILD);
+        // The image was saved before the errno write, so the resume would load
+        // the old value back over it.
+        save_image(window);
         queue_push(window);
         continue;
       }
@@ -3381,10 +4672,20 @@ static int run_turns(void) {
     if (forkable_frame_done(frame)) {
       process->depth--;
       if (process->depth == 0) {
-        process->exit_code = forkable_frame_result(frame);
+        // The frame packed the whole return value into one 64 bit cell, and a
+        // root that returns an i64 or a double has its high half there. The
+        // word is kept for the probe, because the status alone cannot tell a
+        // full width return from its low half, and the run result is the low
+        // 32 bits of it, the width a wasm value has. A probe that packs several
+        // numbers into its return value keeps all of them.
+        forkable_root_result_word = forkable_frame_result_wide(frame);
+        process->exit_code = (int)forkable_root_result_word;
         close_all_fds(window);
         process->state = FORKABLE_STATE_EXITED;
         wake_waiting_parent(process->parent_pid);
+        // A program whose top frame returns ends like a process that calls
+        // exit, so the parent gets the same SIGCHLD a lowered exit raises.
+        notify_child_exit(window, 0);
         continue;
       }
       queue_push(window);
@@ -3422,6 +4723,10 @@ static int run_turns(void) {
       }
       forkable_process_t *child = &forkable_processes[child_index];
       child->pid = forkable_next_pid++;
+      // A copy starts in the group and the session of its parent, which is the
+      // rule a shell relies on before it calls setpgid on the child.
+      child->pgid = process->pgid;
+      child->session = process->session;
       child->parent_pid = process->pid;
       child->state = FORKABLE_STATE_RUNNABLE;
       child->slot = child_index;
@@ -3437,6 +4742,7 @@ static int run_turns(void) {
       child->io_mode = FORKABLE_IO_NONE;
       child->io_result = 0;
       // The handler table is inherited, a signal that was pending is not.
+      child->signal_queue_count = 0;
       child->signal_pending = 0;
       child->signal_blocked = process->signal_blocked;
       for (int number = 0; number < FORKABLE_SIGNAL_SLOTS; number++) {
@@ -3446,6 +4752,32 @@ static int run_turns(void) {
         child->signal_flags[number] = process->signal_flags[number];
       }
       child->signal_saved_blocked = 0;
+      child->signal_wait_set = 0;
+      child->signal_wait_number = 0;
+      child->signal_wait_info = 0;
+      child->signal_wait_timeout = 0;
+      child->signal_wait_kind = 0;
+      child->signal_wait_result = -1;
+      child->wait_deadline = 0;
+      child->wait_timed = 0;
+      // A copy starts with no event of its own and no wait request behind it.
+      child->wait_active = 0;
+      child->wait_idtype = -1;
+      child->wait_info = 0;
+      child->wait_code = 0;
+      child->wait_event_status = 0;
+      child->stop_signal = 0;
+      child->stop_pending = 0;
+      child->continue_pending = 0;
+      child->exit_signal = 0;
+      child->signal_frame.magic = 0;
+      child->sigreturn_pending = 0;
+      // A child inherits the registered callbacks and gets its own copy, so
+      // running them at its exit leaves the parent table untouched.
+      child->atexit_count = process->atexit_count;
+      for (int slot = 0; slot < process->atexit_count; slot++) {
+        child->atexit_entries[slot] = process->atexit_entries[slot];
+      }
       for (int fd = 0; fd < FORKABLE_FD_MAX; fd++) {
         child->fd_mode[fd] = process->fd_mode[fd];
         child->fd_pipe[fd] = process->fd_pipe[fd];

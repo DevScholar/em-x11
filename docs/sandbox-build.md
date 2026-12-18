@@ -122,6 +122,7 @@ bash tools/probes/run-all.sh host wait
 | `host` | `bash tools/probes/tk/run.sh` | default Host, page and module Worker, real `tk_messageBox` under the evaluation owner lock, refusal keeps the previous result, a held evaluation runs after the dialog closes |
 | `app` | `bash tools/probes/tk/run-child.sh` | `createEmX11` plus `child_process.spawn` in a Worker, same suite including the evaluation queue |
 | `wait` | `bash tools/probes/wait/run.sh` | wait-core unit suite, no browser Host |
+| `base` | `bash tools/probes/base/run.sh` | Tcl-only runtime on its own, no Tk and no Host, including a pipe channel read through the notifier |
 
 Each suite asks the OS for a free port through `tools/probes/lib.sh`
 unless `PORT` is set, and each run creates its own temporary directory

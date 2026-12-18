@@ -12,8 +12,21 @@ using namespace llvm;
 namespace {
 
 // Whole-module demo pass. It reports what the merged module contains and
-// changes the observable return value of child_value from 7 to 42.
-struct ForkableRewritePass : RequiredPassInfoMixin<ForkableRewritePass> {
+// changes the observable return value of child_value from 7 to 42. The
+// informational mixin has a different name in the two LLVM trees in use, so the
+// pass carries the three members itself.
+struct ForkableLinkPassMixin {
+  static StringRef name() { return "ForkableRewritePass"; }
+
+  void printPipeline(raw_ostream &stream,
+                     function_ref<StringRef(StringRef)> mapClassName) {
+    stream << mapClassName(name());
+  }
+
+  static bool isRequired() { return true; }
+};
+
+struct ForkableRewritePass : ForkableLinkPassMixin {
   PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
     errs() << "[forkable-link] module " << module.getModuleIdentifier()
            << " functions " << module.size() << "\n";

@@ -6,7 +6,15 @@
  * click still originates on the main thread.
  */
 
-import { runSchedulerSuite, runSuite, summarize } from './driver.js';
+import {
+  runLibraryPollLossySuite,
+  runLibraryPollSuite,
+  runSchedulerSuite,
+  runSideModuleSuite,
+  runSuite,
+  runTclPollSuite,
+  summarize,
+} from './driver.js';
 
 async function loadFactory(name) {
   const module = await import(`./${name}.js`);
@@ -28,8 +36,43 @@ async function runBuild(name, expectSync) {
     onStep: (stepName) =>
       self.postMessage({ type: 'progress', message: `${name} ${stepName}` }),
   });
-  const summary = summarize(results);
-  return { name, ...summary };
+  const suites = [{ name, ...summarize(results) }];
+  if (name === 'probe-jspi') {
+    suites.push({
+      name: 'tcl-poll',
+      ...summarize(await runTclPollSuite(module)),
+    });
+  }
+  return suites;
+}
+
+async function runLibraryPoll() {
+  const factory = await loadFactory('probe-libpoll');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  self.postMessage({ type: 'progress', message: 'started probe-libpoll' });
+  return {
+    name: 'library poll',
+    ...summarize(await runLibraryPollSuite(module)),
+  };
+}
+
+async function runLibraryPollLossy() {
+  const factory = await loadFactory('probe-libpoll-lossy');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  self.postMessage({ type: 'progress', message: 'started probe-libpoll-lossy' });
+  return {
+    name: 'library poll lossy',
+    ...summarize(await runLibraryPollLossySuite(module)),
+  };
+}
+
+async function runSide() {
+  const factory = await loadFactory('probe-side');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  const results = await runSideModuleSuite(module, {
+    push: () => module.ccall('probe_push_event', null, [], []),
+  });
+  return { name: 'side-module', ...summarize(results) };
 }
 
 self.addEventListener('error', (event) => {
@@ -47,11 +90,17 @@ self.onmessage = async (event) => {
   try {
     const jspi = await runBuild('probe-jspi', true);
     const asyncBuild = await runBuild('probe-async', false);
+    const libraryPoll = await runLibraryPoll();
+    const libraryPollLossy = await runLibraryPollLossy();
+    const side = await runSide();
     const scheduler = {
       name: 'scheduler',
       ...summarize(await runSchedulerSuite()),
     };
-    self.postMessage({ type: 'done', suites: [jspi, asyncBuild, scheduler] });
+    self.postMessage({
+      type: 'done',
+      suites: [...jspi, ...asyncBuild, libraryPoll, libraryPollLossy, side, scheduler],
+    });
   } catch (error) {
     self.postMessage({ type: 'error', message: String(error?.stack || error) });
   }

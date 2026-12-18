@@ -2,5 +2,12 @@ probe-jspi.js
 probe-jspi.wasm
 probe-async.js
 probe-async.wasm
+probe-side.js
+probe-side.wasm
+probe-side.so
+probe-libpoll.js
+probe-libpoll.wasm
+probe-libpoll-lossy.js
+probe-libpoll-lossy.wasm
 scheduler.js
 result.json

@@ -243,6 +243,14 @@ smoke-tcl: libtcl-so
 # The cmake build only compiles the native/ archive set (libX11, libXext,
 # libXrender, libfontconfig, libXft).  Third-party libs and demos are
 # skipped — pyodide-tk doesn't need them.
+#
+# EM_X11_SIDE_MODULE keeps the wait core on emscripten_sleep instead of
+# the async JS sleep a side module cannot import. The worker injects that
+# sleep with a resolver in globalThis.emX11WakeWaiters, so
+# em_x11_wait_wake() still ends a suspension on the turn it lands.
+# EM_X11_POLL_ALLOW_BYTE_LOSS states that this shape cannot link
+# --wrap=read, so the poll readiness fallback drops the byte it consumes
+# and keeps counters for the drop.
 
 # Track every source file under em-x11/native/ so a .c or .h change
 # invalidates the stamp and re-runs cmake --build (which itself only
@@ -257,8 +265,8 @@ $(EM_X11_STAMP): $(EM_X11_SRCFILES)
 	cd $(EM_X11_BUILD_DIR) && emcmake cmake -S $(EM_X11_DIR)/native -B . \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DEM_X11_HIDE_INTERNAL_SYMBOLS=OFF \
-		-DCMAKE_C_FLAGS="$(JSPI_FLAGS)" \
-		-DCMAKE_CXX_FLAGS="$(JSPI_FLAGS)"
+		-DCMAKE_C_FLAGS="$(JSPI_FLAGS) -DEM_X11_SIDE_MODULE=1 -DEM_X11_POLL_ALLOW_BYTE_LOSS=1" \
+		-DCMAKE_CXX_FLAGS="$(JSPI_FLAGS) -DEM_X11_SIDE_MODULE=1 -DEM_X11_POLL_ALLOW_BYTE_LOSS=1"
 	@echo "==> Building em-x11 archives"
 	$(MAKE) -C $(EM_X11_BUILD_DIR) -j
 	touch $@

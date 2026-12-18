@@ -25,7 +25,15 @@
 <div id="summary">running</div>
 <pre id="out"></pre>
 <script type="module">
-import { runSchedulerSuite, runSuite, summarize } from './driver.js';
+import {
+  runLibraryPollLossySuite,
+  runLibraryPollSuite,
+  runSchedulerSuite,
+  runSideModuleSuite,
+  runSuite,
+  runTclPollSuite,
+  summarize,
+} from './driver.js';
 
 const out = document.getElementById('out');
 const summary = document.getElementById('summary');
@@ -72,7 +80,41 @@ async function runBuild(name, expectSync, viaButton) {
       ? () => { closeDialog.click(); }
       : () => module.ccall('probe_dialog_close', null, [], []),
   });
-  return { name, ...summarize(results) };
+  const suites = [{ name, ...summarize(results) }];
+  if (name === 'probe-jspi') {
+    suites.push({
+      name: 'tcl-poll (page)',
+      ...summarize(await runTclPollSuite(module)),
+    });
+  }
+  return suites;
+}
+
+async function runLibraryPoll() {
+  const factory = await factoryFor('probe-libpoll');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  return {
+    name: 'library poll (page)',
+    ...summarize(await runLibraryPollSuite(module)),
+  };
+}
+
+async function runSide() {
+  const factory = await factoryFor('probe-side');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  const results = await runSideModuleSuite(module, {
+    push: () => module.ccall('probe_push_event', null, [], []),
+  });
+  return { name: 'side-module (page)', ...summarize(results) };
+}
+
+async function runLibraryPollLossy() {
+  const factory = await factoryFor('probe-libpoll-lossy');
+  const module = await factory({ print: () => {}, printErr: () => {} });
+  return {
+    name: 'library poll lossy (page)',
+    ...summarize(await runLibraryPollLossySuite(module)),
+  };
 }
 
 function report(suite) {
@@ -84,8 +126,11 @@ function report(suite) {
   const suites = [];
   let failed = false;
   try {
-    suites.push(await runBuild('probe-jspi', true, true));
-    suites.push(await runBuild('probe-async', false, false));
+    suites.push(...(await runBuild('probe-jspi', true, true)));
+    suites.push(...(await runBuild('probe-async', false, false)));
+    suites.push(await runLibraryPoll());
+    suites.push(await runLibraryPollLossy());
+    suites.push(await runSide());
     suites.push({
       name: 'scheduler (page)',
       ...summarize(await runSchedulerSuite()),

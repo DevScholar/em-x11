@@ -176,6 +176,20 @@ export interface ImePreeditDoneMessage {
   type: 'imePreeditDone';
 }
 
+/* --- Poll byte loss: main → worker ---
+ *
+ * The side modules link no read wrapper, so poll()'s readiness fallback
+ * drops the byte it consumes. The library counts every drop and the
+ * probe time, and the harness shows those counters in the page. Main
+ * asks for a sample while it is on screen and sends a reset when the
+ * user presses the reset control. */
+export interface PollLossSampleMessage {
+  type: 'pollLossSample';
+}
+export interface PollLossResetMessage {
+  type: 'pollLossReset';
+}
+
 export type WorkerInboundMessage =
   | InitMessage
   | MouseRelay
@@ -185,7 +199,9 @@ export type WorkerInboundMessage =
   | ClipboardStageMessage
   | ImePreeditStartMessage
   | ImePreeditDrawMessage
-  | ImePreeditDoneMessage;
+  | ImePreeditDoneMessage
+  | PollLossSampleMessage
+  | PollLossResetMessage;
 
 export interface LogMessage { type: 'log'; line: string; }
 export interface ReadyMessage { type: 'ready'; }
@@ -196,6 +212,19 @@ export interface ErrorMessage { type: 'error'; message: string; }
  *  widget state to its page without inventing a per-demo channel. */
 export interface DemoStateMessage { type: 'demoState'; json: string; }
 
+/** worker → main: the poll byte loss counters of libem_x11_libc_override.
+ *  `sample` increases with every report so the page can tell a fresh
+ *  reading from a repeated one, and `reset` marks the reply to a reset
+ *  request. */
+export interface PollLossMessage {
+  type: 'pollLoss';
+  bytes: number;
+  micros: number;
+  maxMicros: number;
+  sample: number;
+  reset: boolean;
+}
+
 export type WorkerOutboundMessage =
   | LogMessage
   | ReadyMessage
@@ -203,4 +232,5 @@ export type WorkerOutboundMessage =
   | ImeControlMessage
   | ClipboardWriteMessage
   | CursorChangeMessage
-  | DemoStateMessage;
+  | DemoStateMessage
+  | PollLossMessage;

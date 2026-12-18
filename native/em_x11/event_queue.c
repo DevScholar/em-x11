@@ -108,6 +108,10 @@ bool em_x11_event_queue_push(Display* dpy, const XEvent* event) {
       (void)(errno == EAGAIN || errno == EWOULDBLOCK);
     }
   }
+  /* The pipe wakes a select() that is already reading it. A wait that
+   * suspended inside the library has nothing to read yet, so it needs the
+   * direct signal, otherwise it stays asleep until its interval ends. */
+  em_x11_wait_wake();
   return true;
 }
 

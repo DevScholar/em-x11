@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tcl-only base probe</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; color: #111; background: #fff; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  pre { font: 13px/1.45 monospace; background: #f5f5f5; padding: 12px; white-space: pre-wrap; }
+  .pass { color: #0a6b2d; font-weight: bold; }
+  .fail { color: #a40000; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Tcl-only base probe</h1>
+<div id="summary">running</div>
+<pre id="out"></pre>
+<script type="module">
+/* Loads tcldide-runtime-base on its own, with no Tk and no em-x11 Host,
+ * and checks the parts a Tcl-only page depends on: the interpreter starts,
+ * the sync export evaluates, and the async export can block in the notifier
+ * until a pipe channel becomes readable.
+ *
+ * The pipe read is the case tcl-poll.c has to get right. Tcl waits in
+ * select() for the channel, the probe reads one byte to answer, and the
+ * handler then reads the channel. A probe that kept that byte returns all
+ * five; one that dropped it returns four. */
+
+const GLUE = '/apps/tcldide/build/artifacts/tcldide-runtime-base/tcldide-runtime-base.js';
+
+const out = document.getElementById('out');
+const summary = document.getElementById('summary');
+const lines = [];
+const results = [];
+const log = (line) => { lines.push(line); out.textContent = lines.join('\n'); };
+const record = (name, ok, detail) => results.push({ name, ok, detail });
+
+/* Waits for the channel in the Tcl notifier, then reads it in the fileevent
+ * handler. The watchdog turns a wedged notifier into a failed check instead
+ * of a hung run. */
+const PIPE_SCRIPT = [
+  'lassign [chan pipe] reader writer',
+  'fconfigure $reader -blocking 0',
+  'fconfigure $writer -buffering none',
+  'set ::probe_text ""',
+  'set ::probe_done 0',
+  'fileevent $reader readable [list apply {{chan} {',
+  '  append ::probe_text [read $chan]',
+  '  if {[string length $::probe_text] >= 5} { set ::probe_done 1 }',
+  '}} $reader]',
+  'after 40 [list apply {{chan} {',
+  '  puts -nonewline $chan "hello"',
+  '  flush $chan',
+  '}} $writer]',
+  'after 2000 {set ::probe_done 1}',
+  'vwait ::probe_done',
+  'fileevent $reader readable {}',
+  'close $reader',
+  'close $writer',
+  'set ::probe_text',
+].join('\n');
+
+async function call(fn, ...args) {
+  return await fn(...args);
+}
+
+(async () => {
+  let failed = false;
+  try {
+    const factory = (await import(GLUE)).default;
+    /* The glue resolves the .wasm and the preloaded .data next to the page
+     * unless locateFile says otherwise, and the artifact lives under the
+     * tcldide build directory rather than the probe. */
+    const glueURL = new URL(GLUE, location.href);
+    const module = await factory({
+      print: () => {},
+      printErr: () => {},
+      locateFile: (path) => new URL(path, glueURL).href,
+    });
+    const wrap = (name, ret, args, opts) => module.cwrap(name, ret, args, opts);
+    const evaluate = wrap('tcldide_eval', 'number', ['string'], { async: false });
+    const evaluateAsync = wrap('tcldide_eval_async', 'number', ['string'], { async: true });
+    const result = wrap('tcldide_result', 'string', []);
+    const getVar = wrap('tcldide_get_var', 'string', ['string'], { async: false });
+
+    const version = getVar('tcl_version') ?? '';
+    record('the base runtime reports a Tcl version', version.startsWith('8.6'), `tcl_version=${version}`);
+
+    const noTk = await call(evaluate, 'llength [info commands tk_messageBox]');
+    record(
+      'the base runtime has no Tk commands',
+      noTk === 0 && result() === '0',
+      `rc=${noTk} result=${result()}`,
+    );
+
+    const sum = await call(evaluate, 'expr {6 * 7}');
+    record('sync eval returns 42', sum === 0 && result() === '42', `rc=${sum} result=${result()}`);
+
+    const pipeStarted = performance.now();
+    const pipe = await call(evaluateAsync, PIPE_SCRIPT);
+    const pipeElapsed = performance.now() - pipeStarted;
+    record(
+      'async eval reads the whole pipe channel',
+      pipe === 0 && result() === 'hello',
+      `rc=${pipe} result=${JSON.stringify(result())}`,
+    );
+    /* The script writes after 40 ms and carries a 2000 ms watchdog. A wait
+     * that ends on the channel write finishes near 40 ms; one that only
+     * ends on the watchdog takes about 2000 ms, and a notifier that never
+     * leaves the wait is caught by the probe timeout instead of a hang. */
+    record(
+      'the channel write ends the notifier wait, not the watchdog',
+      pipe === 0 && pipeElapsed < 1000,
+      `elapsed=${pipeElapsed.toFixed(0)}ms watchdog=2000ms`,
+    );
+
+    const after = await call(evaluateAsync, 'expr {20 + 22}');
+    record(
+      'the interpreter still evaluates after the channel read',
+      after === 0 && result() === '42',
+      `rc=${after} result=${result()}`,
+    );
+  } catch (error) {
+    log('ERROR ' + (error?.stack || error));
+    failed = true;
+  }
+
+  for (const item of results) {
+    log(`${item.ok ? 'ok  ' : 'FAIL'} ${item.name} (${item.detail})`);
+  }
+  const passed = results.filter((item) => item.ok).length;
+  const ok = !failed && passed === results.length && results.length > 0;
+  summary.textContent = ok ? `PASS ${passed}/${results.length}` : `FAIL ${passed}/${results.length}`;
+  summary.className = ok ? 'pass' : 'fail';
+  document.title = ok ? 'PASS' : 'FAIL';
+  log(ok ? 'RESULT PASS' : 'RESULT FAIL');
+
+  try {
+    await fetch('/result', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ok, lines, summary: summary.textContent }),
+    });
+  } catch (error) {
+    log('report failed: ' + error);
+  }
+})();
+</script>
+</body>
+</html>

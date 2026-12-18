@@ -18,6 +18,12 @@
 # and ignored-area/temp/<name>/ before re-populating. On re-runs, libraries
 # that already have a .fetched sentinel are skipped — only missing or
 # version-bumped ones are rebuilt.
+#
+# --dry-run reports the decision for every package without touching the
+# tree, so the same invocation can be repeated and always exits 0. It
+# answers both directions: a tree with no sentinels reports what would be
+# fetched, a fully populated tree reports that nothing would be. No file
+# is created, removed or downloaded in that mode.
 
 set -euo pipefail
 
@@ -33,15 +39,35 @@ OVERLAY_DIR="$REPO_ROOT/cmake/third-party"
 CONFIG_CACHE="$REPO_ROOT/scripts/em-x11-config.cache"
 TARBALL_CACHE="$REPO_ROOT/ignored-area/tarballs"
 
+DRY_RUN=0
+for argument in "$@"; do
+    case "$argument" in
+        --dry-run)
+            DRY_RUN=1
+            ;;
+        -h|--help)
+            printf 'usage: %s [--dry-run]\n\n' "$(basename "$0")"
+            printf '  --dry-run  report what each package needs, change nothing\n'
+            exit 0
+            ;;
+        *)
+            printf 'fetch-third-party: unknown argument: %s\n' "$argument" >&2
+            exit 2
+            ;;
+    esac
+done
+
 # Regenerate the config cache on every run so hardcoded absolute paths
 # from a previous machine or clone don't poison configure with "changes
 # in the environment can compromise the build" errors.
-rm -f "$CONFIG_CACHE"
+if [ "$DRY_RUN" -eq 0 ]; then
+    rm -f "$CONFIG_CACHE"
+fi
 
 # Strip CR from the dummy pkg-config script so the shebang works even
 # when the file was checked out with CRLF on Windows (belt-and-suspenders
 # for the .gitattributes fix).
-if [ -f "$REPO_ROOT/scripts/em-x11-pkg-config" ]; then
+if [ "$DRY_RUN" -eq 0 ] && [ -f "$REPO_ROOT/scripts/em-x11-pkg-config" ]; then
     sed -i 's/\r$//' "$REPO_ROOT/scripts/em-x11-pkg-config"
 fi
 
@@ -62,7 +88,9 @@ require_shipped_parser() {
     fi
 }
 
-have curl
+if [ "$DRY_RUN" -eq 0 ]; then
+    have curl
+fi
 have tar
 
 check_host_tools() {
@@ -87,7 +115,9 @@ check_host_tools() {
     fi
 }
 
-check_host_tools
+if [ "$DRY_RUN" -eq 0 ]; then
+    check_host_tools
+fi
 
 # Each entry: name  upstream-prefix  version  url-base  layout
 #
@@ -167,7 +197,12 @@ LIBS=(
     "glxgears  glxgears  9.0.0    https://archive.mesa3d.org/demos            mesa-xdemo"
 )
 
-mkdir -p "$THIRD_PARTY_DIR" "$TEMP_DIR"
+PLANNED_FETCH=0
+PLANNED_SKIP=0
+
+if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p "$THIRD_PARTY_DIR" "$TEMP_DIR"
+fi
 
 run_configure() {
     # Run emconfigure ./configure to generate config.h. Uses a shared
@@ -288,7 +323,22 @@ fetch_one() {
 
     # Skip if already successfully fetched on a previous run.
     if [ -f "$dst/.fetched" ]; then
-        log "already built, skipping"
+        if [ "$DRY_RUN" -eq 1 ]; then
+            log "would skip (already fetched)"
+            PLANNED_SKIP=$((PLANNED_SKIP + 1))
+        else
+            log "already built, skipping"
+        fi
+        return 0
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        if [ -f "$TARBALL_CACHE/$tarball" ]; then
+            log "would fetch from cached $tarball"
+        else
+            log "would download $url"
+        fi
+        PLANNED_FETCH=$((PLANNED_FETCH + 1))
         return 0
     fi
 
@@ -420,4 +470,9 @@ for row in "${LIBS[@]}"; do
     fetch_one "$name" "$up" "$ver" "$url_base" "$layout" "$extra_config_args"
 done
 
-printf '\ndone. ignored-area/third-party/ is ready.\n'
+if [ "$DRY_RUN" -eq 1 ]; then
+    printf '\ndry run: %s to fetch, %s to skip, nothing changed.\n' \
+        "$PLANNED_FETCH" "$PLANNED_SKIP"
+else
+    printf '\ndone. ignored-area/third-party/ is ready.\n'
+fi

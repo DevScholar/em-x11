@@ -28,6 +28,7 @@ export interface RuntimeBindings {
   c_eval(code: string): Promise<number>;
   c_eval_queue(code: string): Promise<number>;
   c_pending_run(): Promise<number>;
+  c_pending_wait(): Promise<number>;
   c_pending_state(): number;
   c_pending_rc(): number;
   c_pending_result(): string;
@@ -94,6 +95,7 @@ export async function launchRuntimeTk(config: LaunchConfig): Promise<LaunchResul
     c_eval:    cwrap('tcldide_eval',    'number', ['string'],             { async: true }) as RuntimeBindings['c_eval'],
     c_eval_queue:   cwrap('tcldide_eval_queue',   'number', ['string'], { async: true }) as RuntimeBindings['c_eval_queue'],
     c_pending_run:  cwrap('tcldide_pending_run',  'number', [],         { async: true }) as RuntimeBindings['c_pending_run'],
+    c_pending_wait: cwrap('tcldide_pending_wait', 'number', ['number'], { async: true }) as RuntimeBindings['c_pending_wait'],
     c_pending_state:  cwrap('tcldide_pending_state',  'number', []) as RuntimeBindings['c_pending_state'],
     c_pending_rc:     cwrap('tcldide_pending_rc',     'number', []) as RuntimeBindings['c_pending_rc'],
     c_pending_result: cwrap('tcldide_pending_result', 'string', []) as RuntimeBindings['c_pending_result'],

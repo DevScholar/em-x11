@@ -116,10 +116,20 @@ if [ "$brk" -ge 1048576 ] || [ "$fork" -le 0 ]; then
   exit 1
 fi
 child=$(awk '$1 == "bound" && $2 == "child" {print $4}' cfg-fixed10/output.txt)
-echo "PASS a 10 MiB cap keeps the break at $brk and the fork works, but the whole instance has $child bytes of heap above the 10278784 byte static data, and the parent got 0"
+static=$(awk '$1 == "bound" && $2 == "static" {print $4}' cfg-fixed10/output.txt)
+echo "PASS a 10 MiB cap keeps the break at $brk and the fork works, but the whole instance has $child bytes of heap above the $static byte static data, and the parent got 0"
 
-if ! grep -q "initial memory too small, 10278784 bytes needed" cfg-min8/build.log; then
+# The static end is the kernel tables plus the program, so it moves when the
+# kernel state grows. The check reads the number the linker reports and only
+# refuses a drop below the floor that was measured before the exit state.
+if ! grep -q "initial memory too small" cfg-min8/build.log; then
   echo "FAIL the 8 MiB build did not fail on the static data size"
   exit 1
 fi
-echo "PASS the static data needs 10278784 bytes, so no cap below it links"
+needed=$(grep -o "initial memory too small, [0-9]* bytes needed" cfg-min8/build.log \
+  | grep -o "[0-9]*")
+if [ "$needed" -lt 10278784 ]; then
+  echo "FAIL the static data fell to $needed bytes, below the 10278784 floor"
+  exit 1
+fi
+echo "PASS the static data needs $needed bytes, so no cap below it links"
