@@ -84,7 +84,7 @@ pnpm install
 `pnpm install` runs `scripts/fetch-third-party.sh` automatically via
 a `postinstall` hook. The script downloads the X.Org tarballs we depend
 on (libXt, libXaw, libXmu, libXpm) and the apps we ship as examples
-(xeyes, xcalc, twm, xclock) into `ignored-area/third-party/`. That
+(xeyes, xcalc, twm) into `ignored-area/third-party/`. That
 directory is gitignored — it is fully reproducible from the script.
 
 ## 2. The em-x11 port

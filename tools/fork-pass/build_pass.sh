@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# Manual build of the fork pass plugin. The default build builds the same
+# plugin through cmake/em_x11_fork_pass.cmake into <build>/fork-pass and loads
+# it once to prove it works, so this script is for a host where the project is
+# not configured. It writes the plugin next to this script.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)

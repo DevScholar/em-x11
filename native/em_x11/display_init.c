@@ -208,14 +208,6 @@ static void em_x11_init_screen(Display* dpy, int width, int height) {
   s->root_input_mask = 0;
 }
 
-static int env_override(const char* name, int default_val) {
-  const char* val = getenv(name);
-  if (!val)
-    return default_val;
-  int n = atoi(val);
-  return n > 0 ? n : default_val;
-}
-
 Display* XOpenDisplay(const char* display_name) {
   /* Force the bridges.c TU into the link so its EM_JS bodies survive
    * archive-pull semantics. See bridges.c for the rationale. */
@@ -231,10 +223,10 @@ Display* XOpenDisplay(const char* display_name) {
   bool has_pending = em_x11_js_pending_screen_size(pending_size) != 0;
   int screen_w = has_pending && pending_size[0] > 0
                    ? pending_size[0]
-                   : env_override("EM_X11_SCREEN_WIDTH", EM_X11_SCREEN_WIDTH);
+                   : EM_X11_SCREEN_WIDTH;
   int screen_h = has_pending && pending_size[1] > 0
                    ? pending_size[1]
-                   : env_override("EM_X11_SCREEN_HEIGHT", EM_X11_SCREEN_HEIGHT);
+                   : EM_X11_SCREEN_HEIGHT;
 
   memset(&g_display, 0, sizeof(g_display));
 

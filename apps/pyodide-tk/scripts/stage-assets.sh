@@ -41,7 +41,7 @@ if (( ${#missing[@]} > 0 )); then
     exit 1
 fi
 
-mkdir -p public/pyodide "$PUB/lib"
+mkdir -p public/pyodide "$PUB"
 
 # --- Pyodide runtime ---
 if [[ -d $PYNM ]]; then
@@ -53,15 +53,6 @@ if [[ -d $PYNM ]]; then
     done
 fi
 
-# --- Side modules: copy individually (kept for direct URL access / fallback) ---
-cp -u "$LIB"/libtcl8.6.so "$LIB"/libtk8.6.so \
-    "$LIB"/libem_x11_libc_override.so \
-    "$LIB"/libX11.so "$LIB"/libXext.so "$LIB"/libXrender.so "$LIB"/libfontconfig.so "$LIB"/libXft.so \
-    "$PUB/lib/"
-if [[ -f "$LIB/libtcldide.so" ]]; then
-    cp -u "$LIB/libtcldide.so" "$PUB/lib/"
-fi
-cp -u "$TKD"/_tkinter.so "$PUB/lib/"
 cp -u "$CPYLIB/turtle.py" "$PUB/turtle.py"
 
 # --- Tar bundling ---
@@ -95,11 +86,6 @@ cp -r "$CPYLIB/tkinter"  "$TMP_PY/tkinter"
 cp -r "$CPYLIB/idlelib"  "$TMP_PY/idlelib"
 pack_tree "$TMP_PY" "$PUB/python.tar"
 
-# Legacy content tars — kept so old worker.ts paths still work during transition.
-pack_tree ignored-area/third-party/tcl/library "$PUB/tcl-library.tar"
-pack_tree ignored-area/third-party/tk/library  "$PUB/tk-library.tar"
-pack_tree "$CPYLIB/tkinter" "$PUB/tkinter.tar"
-
 # --- gzip pre-compression (vite middleware serves .gz when Accept-Encoding matches) ---
 for f in "$PUB"/*.tar public/pyodide/pyodide.asm.wasm public/pyodide/python_stdlib.zip; do
     [[ -f "$f" ]] || continue
@@ -109,6 +95,6 @@ done
 
 # --- Cleanup stale ---
 rm -rf "$PUB/tcl-library" "$PUB/tk-library" "$PUB/tkinter"
-rm -f "$PUB/lib/libwacl.so" "$PUB/lib/libemx11.so" "$PUB/lib/libtcldide_notifier.so"
+rm -rf "$PUB/lib"
 
 echo "stage-assets done."

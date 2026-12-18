@@ -90,17 +90,16 @@ EM_X11_ABS="$(cd "${EM_X11_SRC:-$REPO_ROOT/../..}" && pwd)"
 # --- Step 3 (continued): build em-x11 default-host IIFE (vite) ---
 # Motif-wasm links this as --pre-js.  If missing, the Host never
 # auto-creates and the demo stays blank (no canvas, no windows).
-# The host IIFE is optional — em_x11_demo.cmake and the port script
-# both skip it gracefully when the file doesn't exist.  We try to build
-# it but don't abort the whole build if this step fails (e.g. em-x11
-# TypeScript sources are not set up).
+# The step is required: em_x11_demo.cmake stops the configure when the bundle
+# is absent, so the build fails here with the same reason instead of
+# continuing into a configure error.
 
 if [ -f "$EM_X11_ABS/vite.host.config.ts" ]; then
     log "building em-x11-default-host.js..."
     ( cd "$EM_X11_ABS" && npx vite build -c vite.host.config.ts ) ||
-        warn "em-x11-default-host.js build failed — demos will need manual Host setup"
+        die "em-x11-default-host.js build failed; the demo configure needs it"
 else
-    warn "vite.host.config.ts not found at $EM_X11_ABS — skipping host IIFE build"
+    die "vite.host.config.ts not found at $EM_X11_ABS; point EM_X11_SRC at an em-x11 checkout"
 fi
 
 # --- Step 4: configure (if stale) ---

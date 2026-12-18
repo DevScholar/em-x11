@@ -4090,7 +4090,12 @@ static int run_turns(void) {
       queue_push(window);
       continue;
     }
-    if (!microkernel_fork_pending && !forkable_frame_done(frame) &&
+    // A frame that raised a wait request from its ramp has not reached the
+    // wait handling below, and resuming it here would run the wait
+    // continuation before wait_result is set. The request is handled later in
+    // this turn, or the process blocks until a child reports.
+    if (!microkernel_fork_pending && !process->wait_active &&
+        !forkable_frame_done(frame) &&
         process->io_mode == MICROKERNEL_IO_NONE) {
       forkable_frame_resume(frame);
       // An exit from inside the frame leaves the park in place and the request
@@ -4680,6 +4685,11 @@ static int run_turns(void) {
         // numbers into its return value keeps all of them.
         microkernel_state_root_result_word = forkable_frame_result_wide(frame);
         process->exit_code = (int)microkernel_state_root_result_word;
+        // A C program that returns from main leaves through exit, and the
+        // stdio streams of this process are still the loaded image here. The
+        // buffer would otherwise disappear with the image when the parent is
+        // loaded again, which is the case a fork child hits.
+        flush_exit_stdio();
         close_all_fds(window);
         process->state = MICROKERNEL_STATE_EXITED;
         wake_waiting_parent(process->parent_pid);

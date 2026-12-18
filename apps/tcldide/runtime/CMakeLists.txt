@@ -22,6 +22,39 @@ set(EM_X11_BUILD_DIR  "${EM_X11_DIR}/build")
 set(EM_X11_LIB_DIR    "${EM_X11_BUILD_DIR}/artifacts")
 set(_port_script     "${EM_X11_DIR}/tools/ports/em_x11.py")
 
+# Tcl extension packages built by `make -C ext prep`. The Tcl in this app is
+# configured with --disable-load, so `load` cannot open a package, and the ext
+# step installs a static archive rather than a loadable module. The archives
+# are therefore linked into the runtime and their Init functions register the
+# package, which is what a loadable module would have done. A checkout that
+# has not run the ext step links neither and the runtime keeps working.
+set(TCLDIDE_EXT_ARCHIVES "")
+set(TCLDIDE_EXT_DEFINITIONS "")
+
+# The directory names carry the package version the extension reports, which
+# is why the glob does not spell it out.
+file(GLOB _tdom_archives CONFIGURE_DEPENDS
+    "${TCLDIDE_DIR}/lib/tdom*/libtdom*.a")
+if(_tdom_archives)
+    list(GET _tdom_archives 0 _tdom_archive)
+    list(APPEND TCLDIDE_EXT_ARCHIVES "${_tdom_archive}")
+    list(APPEND TCLDIDE_EXT_DEFINITIONS TCLDIDE_HAVE_TDOM=1)
+    message(STATUS "tcldide-runtime: linking ${_tdom_archive}")
+endif()
+
+file(GLOB _rljson_archives CONFIGURE_DEPENDS
+    "${TCLDIDE_DIR}/lib/rl_json*/librl_json*.a")
+if(_rljson_archives)
+    list(GET _rljson_archives 0 _rljson_archive)
+    list(APPEND TCLDIDE_EXT_ARCHIVES "${_rljson_archive}")
+    # rl_json is built against the Tcl stub library, so the stub table has to
+    # be linked too. tclStubLib.c defines tclStubsPtr and Tcl_InitStubs binds
+    # it to the interpreter at startup.
+    list(APPEND TCLDIDE_EXT_ARCHIVES "${TCLDIDE_DIR}/lib/libtclstub8.6.a")
+    list(APPEND TCLDIDE_EXT_DEFINITIONS TCLDIDE_HAVE_RLJSON=1)
+    message(STATUS "tcldide-runtime: linking ${_rljson_archive}")
+endif()
+
 # ---- prereq guard (shared) ------------------------------------------------
 
 if(NOT EXISTS "${TCL_ARCHIVE}")
@@ -50,7 +83,12 @@ target_include_directories(tcldide-runtime-base PRIVATE
 )
 
 target_link_libraries(tcldide-runtime-base PRIVATE
+    ${TCLDIDE_EXT_ARCHIVES}
     "${TCL_ARCHIVE}"
+)
+
+target_compile_definitions(tcldide-runtime-base PRIVATE
+    ${TCLDIDE_EXT_DEFINITIONS}
 )
 
 target_compile_options(tcldide-runtime-base PRIVATE
@@ -153,8 +191,13 @@ target_include_directories(tcldide-runtime-tk PRIVATE
 )
 
 target_link_libraries(tcldide-runtime-tk PRIVATE
+    ${TCLDIDE_EXT_ARCHIVES}
     "${TK_ARCHIVE}"
     "${TCL_ARCHIVE}"
+)
+
+target_compile_definitions(tcldide-runtime-tk PRIVATE
+    ${TCLDIDE_EXT_DEFINITIONS}
 )
 
 target_compile_options(tcldide-runtime-tk PRIVATE

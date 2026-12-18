@@ -122,10 +122,9 @@ The rules that follow from it.
   with EINVAL and the probe would otherwise eat a channel byte. Its close and
   dup2 hooks drop the slot of the number those calls release. The Tk target
   links the library copy in `poll.c` instead and carries the same three wraps,
-  so it keeps the byte and clears the slot on close and dup2 as well. The
-  side-module shape links no read wrapper, so `tcl-poll.c` states
-  `TCL_POLL_ALLOW_LOSSY_PROBE` there and keeps counters for the dropped byte
-  and the probe time.
+  so it keeps the byte and clears the slot on close and dup2 as well. A build
+  without the read wrap does not compile the Tcl only copy, so no shape drops a
+  probed byte.
 
 What would change the decision: wasm-ld growing a working `--wrap` for
 undefined imports in a side module, or a consumer that has to override

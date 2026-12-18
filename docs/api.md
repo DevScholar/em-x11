@@ -13,7 +13,7 @@ as `-sUSE_SDL=2`. Pick the layer that fits:
 | 1 — zero JS | `emcc myapp.c -sUSE_EM_X11 -o myapp.html` | Simple Xlib program; the port auto-injects the JS library and a default Host. No user JS required. Pass `thisProgram`, `emX11Width`/`emX11Height`, and `locateFile` as Module properties. |
 | 2 — createEmX11 | `createEmX11()` | Multi-process sessions, JS-side asset staging via `emX11.fs`, custom canvas/display, dlopen adapter. |
 
-Layer 1 covers every single-program example (hello, xeyes, glxgears, xt-hello, xcalc). Layer 2 is for multi-process use-cases like twm-session and the Pyodide integration.
+Layer 1 covers every single-program example (hello, xeyes, glxgears-gl4es, xt-hello, xcalc). Layer 2 is for multi-process use-cases like twm-session and the Pyodide integration.
 
 ## Top-level exports
 
@@ -450,19 +450,27 @@ The archives are compiled with **`-fPIC`**. This is the same requirement
 real X applies to its shared-client-libraries (`libX11.so`, `libXext.so`,
 …), not to client programs. The flag belongs on the library, not on
 programs that link against it. It is load-bearing for consumers that
-repackage the archives into an Emscripten side module:
+repackage the archives into an Emscripten side module, because wasm-ld
+rejects `R_WASM_MEMORY_ADDR_*` relocations without it.
 
-```makefile
-# pyodide-tk pattern: repackage split archives into one .so
-emcc -sSIDE_MODULE=1 -o libem_x11.so \
-    -Wl,--whole-archive libX11.a libXext.a libXrender.a libXft.a libfontconfig.a \
-    -Wl,--no-whole-archive libtcl8.6.so
+The parallel build also produces the split side modules
+(`cmake -DEM_X11_BUILD_SIDE_MODULE=ON`) for consumers that prefer
+pre-linked artifacts over repackaging the archives themselves. Emscripten
+sets `TARGET_SUPPORTS_SHARED_LIBS` to false, so `add_library(SHARED)` would
+silently produce an archive; the objects are built as static archives and
+`emcc` links each one into `.so` in `<build>/artifacts`:
+
+```
+libem_x11_libc_override.so
+libX11.so              NEEDED libem_x11_libc_override.so
+libXext.so             NEEDED libX11.so
+libXrender.so          NEEDED libX11.so
+libfontconfig.so       NEEDED libX11.so
+libXft.so              NEEDED libXrender.so libfontconfig.so libX11.so
 ```
 
-Without `-fPIC`, wasm-ld rejects `R_WASM_MEMORY_ADDR_*` relocations
-when creating a side module — non-PIC objects cannot form a shared
-library on any platform.
+A consumer that has to load another side module first passes its path in
+`-DEM_X11_SIDE_MODULE_NEEDED=/path/to/libsomething.so`, and every X module
+records it as a NEEDED entry, which also fixes the load order. Pyodide's
+`loadDynlib` cascades through that list.
 
-The parallel build also produces a single `libem_x11.so` side module
-(`cmake -DEM_X11_BUILD_SIDE_MODULE=ON`) for consumers that prefer a
-pre-linked artifact over the `--whole-archive` repackaging pattern.

@@ -131,6 +131,14 @@ export default defineConfig({
       // Allow serving our own build outputs plus the em-x11 tree we live in.
       allow: ['.', 'build', '../..'],
     },
+    watch: {
+      // ext/ holds unpacked tDOM, rl_json and tcllib sources, and
+      // ignored-area/ holds the Tcl/Tk trees. Both are build inputs with tens
+      // of thousands of files and documentation pages, which the watcher
+      // would otherwise follow until it hits a symlink loop or the descriptor
+      // limit.
+      ignored: ['**/ext/**', '**/ignored-area/**', '**/jsbuild/**', '**/build/**', '**/dist/**'],
+    },
   },
 
   build: {

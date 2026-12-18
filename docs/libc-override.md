@@ -267,7 +267,9 @@ is prevented by the `g_in_delivery` guard.
 vfork+exec pipeline.  In the tcldide and pyodide-tk paths, `process.c` and
 large parts of `fork.c` are dead code.  They remain in `libX11.a` because the
 archive is shared across all consumers; the linker only pulls in object files
-that resolve referenced symbols.
+that resolve referenced symbols.  A target that goes through the fork pass,
+`examples/fork-hello` today, uses the kernel instead and never calls the
+symbols below.  The section "Two process layers" states the split.
 
 Emscripten's libc `fork` is a stub that returns `-1/ENOSYS`; its `exec*`
 functions are *weak* stubs returning `-1/ENOSYS`.  em-x11 provides strong
@@ -275,7 +277,7 @@ definitions that replace the weak stubs when linked.
 
 | Function | Strategy | File | Consumers | Notes |
 |---|---|---|---|---|
-| `fork` | strong | fork.c | _redundant_ | Returns `-1/ENOSYS` — **identical to Emscripten's own stub**. No value added. |
+| `fork` | strong | fork.c | host path | Returns `-1/ENOSYS`. Fork targets do not call it, because the pass rewrites the call sites. |
 | `vfork` | strong | fork.c | twm only | setjmp/longjmp simulation: child borrows parent address space until `exec` or `_exit` |
 | `posix_spawn` | strong | fork.c | twm (menu spawn) | JS host creates a new wasm Module instance |
 | `posix_spawnp` | strong | fork.c | twm (menu spawn) | Same, PATH search handled by JS host |
@@ -358,10 +360,40 @@ calling into C (which may be mid-unwind):
 
 ---
 
+## Two process layers
+
+`fork`, `waitpid`, `exec` and the pipe and signal calls have two
+implementations, and a target uses exactly one of them.
+
+The fork pass in [tools/fork-pass](../tools/fork-pass) rewrites a program's
+calls into requests that the kernel in
+[fork_kernel.c](../native/em_x11/fork_kernel.c) serves, so the process image is
+forked inside one wasm instance. That path exists only for a target that goes
+through `em_x11_add_fork_source`, and `examples/fork-hello` is the only one.
+Programs on that path do not reach the `fork` stub in `fork.c`, because the
+pass replaces every call site before the module is linked.
+
+Every other target, twm included, keeps the host path in
+[fork.c](../native/em_x11/fork.c) and
+[process.c](../native/em_x11/process.c). There `execvp` tells the JS host to
+replace the connection through `em_x11_js_exec_self`, `posix_spawn` maps to the
+host's `onPosixSpawn`, `vfork` is the setjmp shim, and `fork` returns `ENOSYS`.
+twm's Restart menu item is the only caller that depends on this, and it works
+because the host starts a new module for the restarted twm instead of replacing
+an image inside the running one.
+
+Moving twm onto the kernel would mean running the pass over twm's 17 sources,
+which needs the per-target include paths, `config.h` and `-w` carried into the
+bitcode pipeline, and `em_x11_add_fork_source` takes only source paths plus
+`native/include` today. Until that exists, a target chooses a layer by whether
+it calls `em_x11_add_fork_source`, and the master table marks the host-only
+symbols with H.
+
 ## Master table
 
 Necessity key: **E** = essential (all consumers), **D** = demo and tcldide-runtime-tk (wrap active), **T** = twm/mwm only,
-**U** = currently uncalled, **R** = redundant with Emscripten libc.
+**H** = host path only (targets that do not run the fork pass), **U** = currently uncalled,
+**R** = redundant with Emscripten libc.
 
 | Category | Function | Mechanism | File | Necessity |
 |---|---|---|---|---|
@@ -391,16 +423,16 @@ Necessity key: **E** = essential (all consumers), **D** = demo and tcldide-runti
 | Signal | `em_x11_deliver_pending_signals` | strong (internal) | signal.c | E |
 | Signal | `em_x11_signal_set_pending` | strong (internal) | signal.c | E |
 | Signal | `em_x11_signal_on_*` (5×) | EMSCRIPTEN_KEEPALIVE | signal.c | U |
-| Process | `fork` | strong | fork.c | R |
-| Process | `vfork` | strong | fork.c | T |
-| Process | `posix_spawn` | strong | fork.c | T |
-| Process | `posix_spawnp` | strong | fork.c | T |
-| Process | `_exit` | `--wrap=_exit` | fork.c | D, T (vfork only) |
-| Process | `execvp` | strong | process.c | T |
-| Process | `execv` | strong | process.c | T |
-| Process | `execvpe` | strong | process.c | T |
+| Process | `fork` | strong | fork.c | H (returns ENOSYS; fork targets are rewritten by the pass) |
+| Process | `vfork` | strong | fork.c | H |
+| Process | `posix_spawn` | strong | fork.c | H |
+| Process | `posix_spawnp` | strong | fork.c | H |
+| Process | `_exit` | `--wrap=_exit` | fork.c | H |
+| Process | `execvp` | strong | process.c | H |
+| Process | `execv` | strong | process.c | H |
+| Process | `execvpe` | strong | process.c | H |
 | Exit | `Module.onExit` | post-js hook | em-x11-exit-hook.js | D |
-| GL | `glBegin`/`glEnd`/… | `--wrap=` (app) | gl_displaylist.c | glxgears only |
+| GL | `glBegin`/`glEnd`/… | patch on gl4es | patches/gl4es/0001-keep-display-list-indices-in-client-memory.patch | glx demos only |
 
 ### Necessity summary
 
@@ -409,8 +441,8 @@ Necessity key: **E** = essential (all consumers), **D** = demo and tcldide-runti
 - **D (demo and tcldide-runtime-tk)**: Active when `--wrap` flags are set,
   which `em_x11_finalize_demo` and the tcldide-runtime-tk target do. Dead
   code in the pyodide-tk path.
-- **T (twm/mwm)**: Only twm's F_RESTART menu and mwm's restart path need these.
+- **H (host path only)**: Reached by targets that do not run the fork pass.
+  twm's Restart menu and the host `posix_spawn` bridge are the current users.
+  A fork target never calls these, because the pass replaces the call sites.
 - **U (uncalled)**: EMSCRIPTEN_KEEPALIVE entry points with no current JS
   caller. Small enough to keep as documented API surface.
-- **R (redundant)**: `fork()` in fork.c returns -1/ENOSYS — identical to
-  Emscripten's own stub. Provides zero additional value.

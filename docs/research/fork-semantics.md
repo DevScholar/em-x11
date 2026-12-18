@@ -355,41 +355,35 @@ Limits of the current primitive.
 - The kernel assumes the promise sits at frame offset 8. The helpers isolate the kernel from it, but the pass and the kernel still share the promise layout by hand.
 - A global that must be shared has to sit in `microkernel_shared`. The default is per process, so shared kernel state needs the attribute.
 - A fork reached from `forkable_drive_frame` does not fork, because the driver path has no kernel. The walk resumes the frame and the `fork.resume` block sees the default result of zero.
+- The kernel is not a member of `libX11.a`. The pass builds the per process region tables from the module it transforms, so each fork target compiles the kernel into its own module. A program that calls `fork` without the pass still reaches the libc stub and gets minus one.
+- `EM_X11_BUILD_THIRD_PARTY=OFF` skips `examples/fork-hello`, which links Xaw, but the build still needs the host `opt`, `llvm-link`, `llvm-dis` and the LLVM headers, because the plugin is part of the default build.
+- The port script cannot run the pass from a link flag, because the transform has to happen over the whole program before the link. `tools/ports/em_x11.py` exports the kernel, the header, the plugin and the CMake module through `fork_pieces()` for a build that runs the pipeline itself.
 
-## Toolchain integration
+## Fork in the library
 
-The pass moved out of `temp/` into `tools/fork-pass/`, next to `kernel.c` and `build_pass.sh`. `cmake/em_x11_fork_pass.cmake` adds the `EM_X11_FORK_PASS` option, off by default, and one function that turns named sources into a transformed object.
+The kernel moved from `tools/fork-pass/kernel.c` to `native/em_x11/fork_kernel.c` and is now part of `libem_x11`. The file lives under `native/`, `native/CMakeLists.txt` owns it, and every fork target compiles it into its module. Its public entry points are in `native/include/em_x11/fork.h`. The pass plugin stays in `tools/fork-pass/`, because it is a toolchain plugin rather than library code.
+
+The kernel cannot go into an archive on its own. The pass walks the globals of the module it sees, writes one table of per process regions and one of shared regions, and the kernel reads both through `microkernel_state_private_regions` and `microkernel_shared_regions`. The tables describe that one module, so the kernel has to be compiled into it. `native/CMakeLists.txt` owns the source and exports it on the `em_x11_fork` component, and `em_x11_add_fork_source` adds it to every fork target. A program names only its own sources.
 
 ```cmake
 include(em_x11_fork_pass)
-em_x11_add_fork_source(fork-hello
-    ${CMAKE_CURRENT_SOURCE_DIR}/fork_program.c
-    ${EM_X11_FORK_KERNEL})
+em_x11_add_fork_source(fork-hello ${CMAKE_CURRENT_SOURCE_DIR}/fork_program.c)
 ```
 
-The function compiles each source with `emcc -emit-llvm -c`, links them into one module with `llvm-link`, runs `opt` with the plugin, and compiles the result back to an object that the stock target link picks up. The kernel has to be in that module, because the pass derives the private and shared sections from the module it sees. Two cache variables carry the tool paths, `EM_X11_FORK_PLUGIN` and `EM_X11_FORK_OPT`, and the function stops with a message when either is missing. A normal build never evaluates any of this.
+The pass is part of the default build. `EM_X11_FORK_PASS` is gone, and nothing about fork sits under `EM_X11_BUILD_THIRD_PARTY`. Configure always runs the host tool checks, and the build always produces `build/fork-pass/forkable_coroutinize.so`. `EM_X11_BUILD_THIRD_PARTY=OFF` still builds the archives and the plugin. `examples/fork-hello` links Xaw, so the demo itself is built only when the third party libraries are.
+
+The plugin is built by CMake with the host C++ compiler against the LLVM headers of the `opt` release, and the build ends with one `opt` run that loads it over a two line module. The build caches the plugin in `build/fork-pass/` with a sentinel that records the LLVM version, the digest of the pass source and the compile flags. A build reuses the plugin when all three match, rebuilds it against the `opt` it found when one changed, and prints which of the two happened with the LLVM version. Configure stops only when a tool is missing, and a failed compile or a plugin `opt` cannot load stops the build with the output. `docs/sandbox-build.md` lists the tools and the search order.
+
+The pipeline is unchanged. Each source is compiled with `emcc -emit-llvm -c`, `llvm-link` merges them with the kernel, `opt` runs `forkable-coroutinize`, and the result is compiled back to an object that the stock `emcc` link picks up. `EM_X11_FORK_PLUGIN` is the build tree path, and `EM_X11_FORK_OPT`, `EM_X11_FORK_LLVM_INCLUDE` and `EM_X11_FORK_HOST_CXX` are the overrides. `cmake/em_x11-config.cmake` exports the same pieces for `find_package`, and `tools/ports/em_x11.py` returns them from `fork_pieces()`.
 
 `examples/fork-hello/` is the reference target. `fork_program.c` holds the fork client, `hello.c` is the window, and `main` forks before it opens the display and shows both exit codes in the title and the drawing. The target uses the same `em_x11_finalize_demo` call as every other demo, so the pass and `emcc` share one link step.
 
-The full project now builds this target. Three things had to be fixed first, and all three are in the tree.
-
-- `scripts/em-x11-pkg-config` was not executable, so `configure` refused it as `PKG_CONFIG`. It is now mode 755.
-- `scripts/fetch-third-party.sh` demanded bison. Every package here ships its generated parser, twm with `gram.c`, `gram.h` and `lex.c`, so the check is gone. twm still reports `configure: error: yacc not found` and falls back to `config.h` from `config.h.in`, which is what the fallback path was written for.
-- The sandbox has no host C compiler and no `make`. A venv install of `ziglang` gives `zig cc`, wrapped as a script named `cc` on `PATH`, solely for the host-side `makestrs` build inside the libXt fetch step. `CMAKE_GENERATOR=Ninja` covers the second gap, because the port builds its own copy of the project without passing a generator.
-
 ```sh
-python3 -m venv /workspace/zig-venv && /workspace/zig-venv/bin/pip install ziglang
-printf '#!/usr/bin/env bash\nexec /workspace/zig-venv/lib/python3.13/site-packages/ziglang/zig cc "$@"\n' \
-    > /workspace/host-cc/cc && chmod +x /workspace/host-cc/cc
-export PATH=/workspace/host-cc:$PATH
-export CMAKE_GENERATOR=Ninja
-bash scripts/fetch-third-party.sh
-emcmake cmake -S . -B build -G Ninja -DEM_X11_FORK_PASS=ON \
-    -DEM_X11_FORK_OPT=/workspace/llvm23-release/bin/opt
+emcmake cmake -S . -B build -G Ninja
 cmake --build build --target fork-hello
 ```
 
-The fetch ran for about twenty minutes, mesa-demos included, and every package landed under `ignored-area/third-party/`. The build then went through the X11 libraries, `libX11.a`, and the demo link. The pass ran on the target sources, which `build/examples/fork-hello/fork-hello.forkpass/` shows with `fork_program.bc`, `kernel.bc`, `merged.bc`, `transformed.bc` and the final object. The transformed module has `process_main`, `process_main.coro` and its `resume`, `destroy` and `cleanup` bodies, sixteen `fork.resume` references and two `microkernel_run` references.
+The pass runs on the target sources, which `build/examples/fork-hello/fork-hello.forkpass/` shows with `fork_program.bc`, `kernel_fork_kernel.bc`, `merged.bc`, `transformed.bc` and the final object. The transformed module has `process_main`, `process_main.coro` and its `resume`, `destroy` and `cleanup` bodies, sixteen `fork.resume` references and two `microkernel_run` references.
 
 The stock demo targets are built for `web,worker`, so the project binary does not run under Node. The same object, linked once more with `-sENVIRONMENT=node` and the same port flags, runs and prints the fork pair.
 
@@ -397,6 +391,28 @@ The stock demo targets are built for `web,worker`, so the project binary does no
 fork-hello: parent 12 child 11
 main returned 0
 ```
+
+### Integration measurements
+
+Measured 2026-12-18 with the host `opt` 23.0.0git from the environment cache.
+
+- The default configure and build, `emcmake cmake -S . -B build -G Ninja` then `cmake --build build -j 8`, ran 392 targets and exited 0. `build/artifacts/fork-hello/` holds `fork-hello.js` and an 11 MB wasm.
+- The pass ran once over the target and left `fork_program.bc`, `kernel_fork_kernel.bc`, `merged.bc`, `transformed.bc` and the object in `build/examples/fork-hello/fork-hello.forkpass/`. The module has one suspendable function, `process_main`, a private region table of one entry and a shared table of 90.
+- The plugin was built and loaded before the link, `build/fork-pass/forkable_coroutinize.so` next to the `probe.bc` the load check wrote.
+- The library-only build, `-DEM_X11_BUILD_THIRD_PARTY=OFF -DBUILD_EXAMPLES=OFF`, ran 79 targets and exited 0. It produced the archives and the plugin.
+- The plugin cache behaved as intended. A build with no sentinel printed `rebuilding for LLVM 23.0.0git` and wrote one, the next build printed `reusing ... for LLVM 23.0.0git`, and an `opt` that reports 23.1.0 printed `rebuilding for LLVM 23.1.0git` and then reused that copy. Pointing the build back at 23.0.0git rebuilt it again.
+- Configure stops when a tool is missing. With `EM_X11_FORK_OPT` unset and no `opt` on `PATH` it printed the missing `opt` message with the install steps, and with a headers path that does not exist it printed the header message. A compiler that emitted a shared object without the plugin entry point failed the build with the loader output and left no sentinel.
+
+The fork acceptance ran outside the tree, 8 scripts and 23 checks, all passing, all through plain `opt` with no `-disable-verify`.
+
+- The three scripts from the archive mirror, exit return, stdio exit and wait in ramp, passed their 18 checks.
+- Five cases written for this round passed. They cover `fork` with `pipe` and `waitpid`, an in-module `exec`, `SIGUSR1` delivery through `kill`, a nested fork where the child forks again, and nested frames that wait two calls deep.
+
+The browser check served `dist` from a static preview and used the installed Chrome.
+
+- `glx-gl4es` painted its triangle with no page error.
+- `glxgears-gl4es` rendered and kept animating, 120 FPS over five seconds.
+- `fork-hello` forked, both processes took one press each, and it painted `parent exit 22 child exit 21`. A press adds ten to the counter of the process that took it, so the two numbers are the two processes' own counters.
 
 ### Browser check
 

@@ -273,6 +273,20 @@ export default defineConfig({
       // Allow serving wasm artifacts from the out-of-root build directory.
       allow: ['.', 'build'],
     },
+    watch: {
+      // The apps under this root unpack third-party sources into ignored-area,
+      // ext, jsbuild and build. The watcher would follow those trees, which
+      // hold tens of thousands of documentation pages and a configure-time
+      // symlink loop, until it hits the descriptor limit and kills the server.
+      ignored: [
+        '**/apps/*/ignored-area/**',
+        '**/apps/*/ext/**',
+        '**/apps/*/jsbuild/**',
+        '**/apps/*/build/**',
+        '**/build/**',
+        '**/node_modules/**',
+      ],
+    },
   },
 
   build: {

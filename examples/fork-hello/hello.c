@@ -13,12 +13,11 @@
 #include <X11/Intrinsic.h>
 #include <X11/StringDefs.h>
 #include <X11/Xaw/Command.h>
+#include <em_x11/fork.h>
 #include <stdio.h>
 #include <string.h>
 
 extern int em_x11_fork_demo(void);
-extern int microkernel_arena_bytes(void);
-extern int microkernel_arena_limit(void);
 
 static XtAppContext demo_app;
 static Widget demo_shell;

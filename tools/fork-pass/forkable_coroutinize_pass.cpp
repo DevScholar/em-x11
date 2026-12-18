@@ -2,6 +2,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
+#include "llvm/IR/Attributes.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -565,11 +566,28 @@ private:
     return type->isFloatTy() || type->isDoubleTy() || type->isPointerTy();
   }
 
+  // A function may return any type the verifier accepts. A value type fits the
+  // 64 bit result cell, and everything else is handed back through a buffer the
+  // caller owns. A struct return from the wasm C ABI arrives as an sret
+  // parameter with a void return, which is not an indirect result at the IR
+  // level because the caller already passed the buffer.
+  static bool isIndirectReturnType(Type *type) {
+    if (type->isVoidTy()) {
+      return false;
+    }
+    return !isValueReturnType(type);
+  }
+
+  static bool isSupportedReturnType(Type *type) {
+    return type->isVoidTy() || type->isFirstClassType() ||
+           type->isStructTy();
+  }
+
   static bool canTransform(Function &function) {
     if (function.isDeclaration()) {
       return false;
     }
-    if (!isValueReturnType(function.getReturnType())) {
+    if (!isSupportedReturnType(function.getReturnType())) {
       return false;
     }
     for (Instruction &instruction : instructions(function)) {
@@ -818,14 +836,14 @@ private:
       if (canTransform(function)) {
         continue;
       }
-      // One promise layout now carries void, integer, float, double and pointer
-      // returns, so only a shape outside that set is skipped. A struct or
-      // vector return has no place in the result slot, and the function keeps
-      // its libc calls, which is reported because a fork or exit inside it then
-      // acts on the whole instance.
-      if (!isValueReturnType(function.getReturnType())) {
+      // A value type travels in the 64 bit promise cell and a struct, vector or
+      // wider scalar travels through a caller buffer, so every return type the
+      // verifier accepts has a path. A shape the verifier rejects is the only
+      // one left, and the function keeps its libc calls, which is reported
+      // because a fork or exit inside it then acts on the whole instance.
+      if (!isSupportedReturnType(function.getReturnType())) {
         errs() << "[forkable-coro] skip " << function.getName()
-               << " return type is not a value type\n";
+               << " return type has no result path\n";
         skippedFunction[&function] = true;
         continue;
       }
@@ -930,6 +948,18 @@ private:
     return order;
   }
 
+  // A return value outside the 64 bit cell needs storage the caller owns. The
+  // slot sits in the entry block so it is part of a coroutine frame and stays
+  // valid across a suspend, and a plain driver keeps it on its own stack.
+  AllocaInst *createResultSlot(Function *host, Type *type, const Twine &name) {
+    BasicBlock &entry = host->getEntryBlock();
+    IRBuilder<> builder(&entry, entry.begin());
+    AllocaInst *slot = builder.CreateAlloca(type, nullptr, name);
+    const DataLayout &layout = module->getDataLayout();
+    slot->setAlignment(layout.getABITypeAlign(type));
+    return slot;
+  }
+
   bool transformFunction(Function &function) {
     LLVMContext &context = module->getContext();
     Type *pointerType = PointerType::get(context, 0);
@@ -938,9 +968,14 @@ private:
 
     std::string baseName = function.getName().str();
     FunctionType *originalType = function.getFunctionType();
+    bool indirectResult = isIndirectReturnType(originalType->getReturnType());
 
+    SmallVector<Type *, 8> coroutineParams(originalType->params());
+    if (indirectResult) {
+      coroutineParams.push_back(pointerType);
+    }
     FunctionType *coroutineType =
-        FunctionType::get(pointerType, originalType->params(), false);
+        FunctionType::get(pointerType, coroutineParams, false);
     Function *coroutine = module->getFunction(baseName + kCoroutineSuffix);
     if (coroutine != nullptr) {
       if (!coroutine->isDeclaration() ||
@@ -958,6 +993,19 @@ private:
       coroutine->getArg(index)->setName(function.getArg(index)->getName());
     }
     coroutine->setAttributes(function.getAttributes());
+    // The verifier requires an sret function to return void, and a coroutine
+    // ramp returns the frame handle. The parameter still carries the caller
+    // buffer the body writes the struct into, so only the attribute goes.
+    if (function.hasStructRetAttr()) {
+      AttributeList attributes = coroutine->getAttributes();
+      for (unsigned index = 0; index < coroutine->arg_size(); ++index) {
+        if (attributes.hasParamAttr(index, Attribute::StructRet)) {
+          attributes =
+              attributes.removeParamAttribute(context, index, Attribute::StructRet);
+        }
+      }
+      coroutine->setAttributes(attributes);
+    }
     coroutine->setCallingConv(function.getCallingConv());
     coroutine->addFnAttr(Attribute::PresplitCoroutine);
     function.deleteBody();
@@ -1341,8 +1389,12 @@ private:
                              coroSave, coroSuspend, coroPromise, exitBlock);
     }
 
+    Value *resultSlot = nullptr;
+    if (indirectResult) {
+      resultSlot = coroutine->getArg(coroutine->arg_size() - 1);
+    }
     if (!lowerReturns(coroutine, handle, exitBlock, promiseType, coroPromise,
-                      originalType->getReturnType())) {
+                      originalType->getReturnType(), resultSlot)) {
       return false;
     }
 
@@ -1854,6 +1906,11 @@ private:
     for (Value *argument : call->args()) {
       arguments.push_back(argument);
     }
+    Value *resultSlot = nullptr;
+    if (isIndirectReturnType(call->getType())) {
+      resultSlot = createResultSlot(coroutine, call->getType(), "child.result");
+      arguments.push_back(resultSlot);
+    }
 
     IRBuilder<> builder(site);
     Value *childHandle = builder.CreateCall(calleeCoroutine, arguments);
@@ -1944,9 +2001,13 @@ private:
     Value *packed = loadPackedResult(valueBuilder, promiseType, valuePromise);
 
     // A void callee has no value to hand back, and the call site continues
-    // without a replacement.
+    // without a replacement. A callee whose value does not fit the result cell
+    // wrote it into the buffer this frame owns, and the load keeps the type the
+    // call site expects.
     if (!call->getType()->isVoidTy()) {
-      Value *result = unpackResult(valueBuilder, packed, call->getType());
+      Value *result = resultSlot != nullptr
+                          ? valueBuilder.CreateLoad(call->getType(), resultSlot)
+                          : unpackResult(valueBuilder, packed, call->getType());
       if (result == nullptr) {
         return;
       }
@@ -1989,6 +2050,11 @@ private:
     SmallVector<Value *, 4> arguments;
     for (Value *argument : call->args()) {
       arguments.push_back(argument);
+    }
+    Value *resultSlot = nullptr;
+    if (isIndirectReturnType(call->getType())) {
+      resultSlot =
+          createResultSlot(coroutine, call->getType(), "indirect.result");
     }
 
     BasicBlock *block = call->getParent();
@@ -2046,8 +2112,12 @@ private:
       Function *candidateCoroutine = module->getFunction(
           dispatchable[index]->getName().str() + kCoroutineSuffix);
       IRBuilder<> trampolineBuilder(trampolines[index]);
+      SmallVector<Value *, 4> trampolineArguments(arguments);
+      if (resultSlot != nullptr) {
+        trampolineArguments.push_back(resultSlot);
+      }
       Value *childHandle =
-          trampolineBuilder.CreateCall(candidateCoroutine, arguments);
+          trampolineBuilder.CreateCall(candidateCoroutine, trampolineArguments);
       Value *selfPromise = trampolineBuilder.CreateCall(
           coroPromise,
           {handle, trampolineBuilder.getInt32(kPromiseAlignment),
@@ -2111,7 +2181,9 @@ private:
       valueBuilder.CreateBr(afterCall);
       return;
     }
-    Value *result = unpackResult(valueBuilder, packed, call->getType());
+    Value *result = resultSlot != nullptr
+                        ? valueBuilder.CreateLoad(call->getType(), resultSlot)
+                        : unpackResult(valueBuilder, packed, call->getType());
     if (result == nullptr) {
       valueBuilder.CreateBr(afterCall);
       return;
@@ -2127,7 +2199,7 @@ private:
 
   bool lowerReturns(Function *coroutine, Value *handle, BasicBlock *exitBlock,
                     StructType *promiseType, Function *coroPromise,
-                    Type *returnType) {
+                    Type *returnType, Value *resultSlot) {
     LLVMContext &context = module->getContext();
 
     SmallVector<ReturnInst *, 8> returns;
@@ -2178,11 +2250,19 @@ private:
     builder.CreateStore(builder.getInt32(1),
                         builder.CreateStructGEP(promiseType, promise, 0));
     if (resultPhi != nullptr) {
-      Value *packed = packResult(builder, resultPhi);
-      if (packed == nullptr) {
-        return false;
+      if (resultSlot != nullptr) {
+        // A type wider than the result cell is written where the caller put its
+        // slot. A store of the aggregate needs no packing and keeps the struct
+        // or vector layout the target ABI gave it.
+        StoreInst *store = builder.CreateStore(resultPhi, resultSlot);
+        store->setAlignment(module->getDataLayout().getABITypeAlign(returnType));
+      } else {
+        Value *packed = packResult(builder, resultPhi);
+        if (packed == nullptr) {
+          return false;
+        }
+        storePackedResult(builder, promiseType, promise, packed);
       }
-      storePackedResult(builder, promiseType, promise, packed);
     }
     builder.CreateBr(exitBlock);
     return true;
@@ -2206,12 +2286,19 @@ private:
     for (Argument &argument : function.args()) {
       arguments.push_back(&argument);
     }
+    Value *resultSlot = nullptr;
+    if (isIndirectReturnType(returnType)) {
+      resultSlot = createResultSlot(&function, returnType, "forkable.result");
+      arguments.push_back(resultSlot);
+    }
     Value *handle = builder.CreateCall(coroutine, arguments);
     FunctionCallee drive = module->getOrInsertFunction(
         kDriveHelper, int64Type, pointerType);
     Value *packed = builder.CreateCall(drive, {handle});
     if (returnType->isVoidTy()) {
       builder.CreateRetVoid();
+    } else if (resultSlot != nullptr) {
+      builder.CreateRet(builder.CreateLoad(returnType, resultSlot));
     } else {
       Value *result = unpackResult(builder, packed, returnType);
       if (result == nullptr) {

@@ -32,6 +32,15 @@
 
 extern int Tcldide_Init(Tcl_Interp *interp);
 
+/* Package init functions from the archives ext/ builds. Both register their
+ * package with Tcl_PkgProvide, so this replaces the load step. */
+#ifdef TCLDIDE_HAVE_TDOM
+extern int Tdom_Init(Tcl_Interp *interp);
+#endif
+#ifdef TCLDIDE_HAVE_RLJSON
+extern int Rl_json_Init(Tcl_Interp *interp);
+#endif
+
 /* --------------------------------------------------------------------- */
 
 static Tcl_Interp *g_interp     = NULL;
@@ -505,6 +514,24 @@ int main(int argc, char **argv) {
         fprintf(stderr, "tcldide-runtime: Tcldide_Init failed: %s\n",
                 Tcl_GetStringResult(g_interp));
     }
+
+    /* tDOM and rl_json are linked in because this Tcl is built with
+     * --disable-load, so a package cannot be opened from a file. Their Init
+     * functions register the package the same way a loadable module would,
+     * which makes `package require` reach them. A build without the ext step
+     * leaves both calls out. */
+#ifdef TCLDIDE_HAVE_TDOM
+    if (Tdom_Init(g_interp) != TCL_OK) {
+        fprintf(stderr, "tcldide-runtime: Tdom_Init failed: %s\n",
+                Tcl_GetStringResult(g_interp));
+    }
+#endif
+#ifdef TCLDIDE_HAVE_RLJSON
+    if (Rl_json_Init(g_interp) != TCL_OK) {
+        fprintf(stderr, "tcldide-runtime: Rl_json_Init failed: %s\n",
+                Tcl_GetStringResult(g_interp));
+    }
+#endif
 
 #ifdef WITH_TK
     /* Belt-and-braces: source auto.tcl so tcl_findLibrary is loaded

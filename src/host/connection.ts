@@ -570,8 +570,8 @@ export class ConnectionManager {
   /** Pyodide / dlopen path: bind an already-loaded EmscriptenModule to
    *  a connection. Unlike launchClient, the Host did not load this wasm;
    *  Pyodide did, and we just hand its Module over. Caller is expected
-   *  to invoke this AFTER libem_x11.so is dlopen'd but BEFORE any code
-   *  that calls XOpenDisplay (e.g. _tkinter.create with wantTk=1).
+   *  to invoke this AFTER the em-x11 side modules are dlopen'd but BEFORE
+   *  any code that calls XOpenDisplay (e.g. _tkinter.create with wantTk=1).
    *
    *  If `connId` is omitted we bind the most-recently-opened connection
    *  (single-client common case). Drains any deferred Exposes the same

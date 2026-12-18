@@ -27,7 +27,9 @@ option(BUILD_EXAMPLES "Build example applications" ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(em_x11_demo)
 
-# Optional fork pass. Off by default so a normal build never needs the plugin.
+# Fork capability. It is part of the library and part of the default build, so
+# this is not an option. Configure stops with a clear message when the host
+# tools the pass needs are missing.
 include(em_x11_fork_pass)
 
 # gl4es backs the GLX demos only, so its source tree stays out of a
@@ -76,11 +78,11 @@ if(BUILD_EXAMPLES)
     add_subdirectory(examples/xt-hello)
     add_subdirectory(examples/xcalc)
     add_subdirectory(examples/xeyes)
+    # fork-hello links Xaw, so it needs the vendored X11 libraries like the
+    # other Xt demos. The fork runtime itself does not: the pass plugin is
+    # built either way.
+    add_subdirectory(examples/fork-hello)
     # twm wasm artifact needed by twm-session demo (no index.html — not a standalone demo).
     add_subdirectory(examples/twm)
   endif()
-endif()
-
-if(EM_X11_FORK_PASS)
-  add_subdirectory(examples/fork-hello)
 endif()

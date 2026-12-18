@@ -187,45 +187,44 @@ to be staged separately by `scripts/stage-assets.sh`. Pyodide
 strips `Lib/tkinter` from `python314.zip` so we re-stage it onto
 MEMFS at runtime; this is asset packaging, not a CPython patch.
 
-## em-x11 side-module relink
+## em-x11 side modules
 
-em-x11 ships as five standard X11 archives (`libX11.a`, `libXext.a`,
-`libXrender.a`, `libfontconfig.a`, `libXft.a`; see
-em-x11 docs). pyodide-tk rebuilds them under the same wasm-EH
-`-fPIC` flags, then relinks each static archive into its own
-SIDE_MODULE with proper NEEDED dependency chains. GLX is not part of the
-set because `_tkinter` doesn't use OpenGL.
+em-x11 builds the split side-module set itself when
+`EM_X11_BUILD_SIDE_MODULE` is ON, so pyodide-tk configures the library once
+and copies `libX11.so`, `libXext.so`, `libXrender.so`, `libfontconfig.so`,
+`libXft.so` and `libem_x11_libc_override.so` out of the build's `artifacts`
+directory. The configure runs the root `CMakeLists.txt`, so the host tools the
+fork pass needs (`opt`, `llvm-link`, `llvm-dis`, the matching LLVM headers and
+a host C++ compiler) are required here as they are for any other build of the
+library; `docs/sandbox-build.md` in the library records how to get them. The
+targets carry `-fPIC`, `-sSIDE_MODULE=1`, `-sERROR_ON_UNDEFINED_SYMBOLS=0` and
+the side-module compile definitions, so the Makefile repeats no relink rule.
+GLX is not part of the set because `_tkinter` doesn't use OpenGL.
 
-The dependency graph mirrors real X's NEEDED chain:
+The NEEDED chain runs one way, and that is why the Makefile configures twice:
 
-| Side module       | NEEDED deps                                              |
-|-------------------|----------------------------------------------------------|
-| `libX11.so`       | `libtcl8.6.so`                                           |
-| `libXext.so`      | `libX11.so`, `libtcl8.6.so`                             |
-| `libXrender.so`   | `libX11.so`, `libtcl8.6.so`                             |
-| `libfontconfig.so`| `libX11.so`, `libtcl8.6.so`                             |
-| `libXft.so`       | `libXrender.so`, `libfontconfig.so`, `libX11.so`, `libtcl8.6.so` |
+| Side module               | NEEDED deps                                       |
+|---------------------------|---------------------------------------------------|
+| `libem_x11_libc_override.so` | none                                           |
+| `libtcl8.6.so`            | `libem_x11_libc_override.so`                      |
+| `libX11.so`               | `libem_x11_libc_override.so`, `libtcl8.6.so`      |
+| `libXext.so`              | `libX11.so`, `libtcl8.6.so`                       |
+| `libXrender.so`           | `libX11.so`, `libtcl8.6.so`                       |
+| `libfontconfig.so`        | `libX11.so`, `libtcl8.6.so`                       |
+| `libXft.so`               | `libXrender.so`, `libfontconfig.so`, `libX11.so`, `libtcl8.6.so` |
 
-Each `.so` is built with a recipe of the form:
+The Tcl build renames `select` and `poll` to `__wrap_select` and `__wrap_poll`,
+which live in the override module, so `libtcl8.6.so` has to be linked after
+that module exists. The first configure only builds the override module, the
+Makefile then links `libtcl8.6.so` against it, and the second configure passes
+the finished Tcl module through `-DEM_X11_SIDE_MODULE_NEEDED` so the X modules
+record it. Pyodide's `loadDynlib` cascades through NEEDED entries, and this is
+also what fixes the load order.
 
-```
-emcc -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -Oz -sSIDE_MODULE=1 \
-    -o libXXX.so \
-    -Wl,--whole-archive libXXX.a -Wl,--no-whole-archive \
-    <NEEDED .so files> \
-    -sERROR_ON_UNDEFINED_SYMBOLS=0
-```
-
-The trailing `.so` arguments (e.g. `libtcl8.6.so` on every link line)
-are load-bearing: they land on each module's NEEDED list. Pyodide's
-`loadDynlib` auto-cascades through NEEDED entries at dlopen time, so
-the worker only needs to load `libX11.so` and `libXft.so` explicitly —
-the rest resolve recursively. `libtcl8.6.so` is loaded first with
-`global: true` so `Tcl_SetNotifier` (in `libX11`, undefined at build
-time) resolves against it via RTLD_GLOBAL.
-
-`EM_X11_HIDE_INTERNAL_SYMBOLS=OFF` is forced during the cmake build so
-every Xlib symbol is visible for export at the side-module relink step.
+`EM_X11_HIDE_INTERNAL_SYMBOLS=OFF` is forced because Pyodide resolves imports
+from the export table of each module. The worker loads `libX11.so`,
+`libem_x11_libc_override.so`, `libtcl8.6.so` and `libXft.so` in that order
+before `_tkinter.so`, so a direct import of the X modules still finds Tcl.
 
 ## Asset staging (not a patch, but ABI-relevant)
 

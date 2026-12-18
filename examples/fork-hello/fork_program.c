@@ -8,9 +8,8 @@
 // window source and blocks in XNextEvent, which parks through JSPI. The kernel
 // turn stays inside that park and continues when the click arrives.
 
-extern int microkernel_fork(void);
-extern int microkernel_run(void *root);
-extern int microkernel_exit(int pid);
+#include <em_x11/fork.h>
+
 extern int em_x11_demo_wait_for_click(int is_child);
 extern void *process_main_coro(int initial) __asm__("process_main.coro");
 

@@ -12,6 +12,13 @@ in the browser with zero user JS glue.
 
 Set EM_X11_SRC to point at the em-x11 clone if the port script isn't
 co-located with the source tree.
+
+Fork is part of the library. The kernel lives in the tree at
+native/em_x11/fork_kernel.c, the default build produces the pass plugin,
+and a program that wants fork runs the pass over its own sources before the
+link. The port cannot do that from a link flag, so it exports the four paths
+that build needs through fork_pieces() and a CMake project uses
+cmake/em_x11_fork_pass.cmake, which adds the kernel for the caller.
 """
 
 import os
@@ -192,6 +199,36 @@ def get(ports, settings, shared):
             logger.debug('Skipping %s (not built)', lib)
 
     return lib_paths
+
+
+def fork_pieces():
+    """Return the files a fork build needs, or an empty dict outside a tree.
+
+    The pass runs over the whole program before the link, so fork is not a
+    link flag. A CMake project includes the module named here and calls
+    em_x11_add_fork_source on its target; that helper compiles the kernel and
+    the program to bitcode, runs opt with the plugin, and hands the resulting
+    object to the normal emcc link.
+
+    Keys:
+        kernel  the process kernel, a source of libem_x11
+        header  the public fork entry points
+        plugin  the pass plugin the default build produces
+        module  the CMake module that runs the pass over a target
+        opt     the opt from EM_X11_FORK_OPT, empty when it is not set
+    """
+    em_x11_root = find_em_x11_root()
+    if not em_x11_root:
+        return {}
+    return {
+        'kernel': os.path.join(em_x11_root, 'native', 'em_x11', 'fork_kernel.c'),
+        'header': os.path.join(em_x11_root, 'native', 'include', 'em_x11',
+                               'fork.h'),
+        'plugin': os.path.join(em_x11_root, 'build', 'fork-pass',
+                               'forkable_coroutinize.so'),
+        'module': os.path.join(em_x11_root, 'cmake', 'em_x11_fork_pass.cmake'),
+        'opt': os.environ.get('EM_X11_FORK_OPT', ''),
+    }
 
 
 def clear(ports, settings, shared):

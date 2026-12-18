@@ -128,8 +128,11 @@ check_host_tools() {
     # the use cannot disagree.
     #
     # bison and flex are not checked for. The only package with a grammar is
-    # twm, its tarball ships the generated parser and scanner, and nothing
-    # here regenerates them. See the twm entry in LIBS for the details.
+    # twm, and its tarball ships the generated parser as src/gram.c and
+    # src/gram.h plus the generated scanner as src/lex.c, so nothing here
+    # regenerates them. require_shipped_parser() above checks those three
+    # files are present before twm configure runs. See the twm entry in LIBS
+    # for the YACC=true detail.
     #
     # This script only detects tools, it never installs them.
     local candidate
@@ -215,10 +218,6 @@ LIBS=(
     #   URL: https://www.x.org/releases/individual/app/xeyes-1.3.1.tar.xz
     #   Extra: --without-xrender --without-present (em-x11 is pure Xlib, not XCB/RENDER)
     "xeyes     xeyes     1.3.1    https://www.x.org/releases/individual/app   app       --without-xrender --without-present"
-
-    # xclock 1.1.1 -- analog/digital clock
-    #   URL: https://www.x.org/releases/individual/app/xclock-1.1.1.tar.xz
-    "xclock    xclock    1.1.1    https://www.x.org/releases/individual/app   app"
 
     # xcalc 1.1.3 -- scientific calculator (Xaw)
     #   URL: https://www.x.org/releases/individual/app/xcalc-1.1.3.tar.xz

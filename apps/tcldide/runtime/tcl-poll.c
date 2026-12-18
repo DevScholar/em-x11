@@ -47,10 +47,9 @@
  *
  * -Wl,--wrap=read on the final link line activates this. Without the flag
  * __wrap_read is never called and the byte is dropped, so the unit refuses
- * to compile unless the build either sets TCL_POLL_HAVE_READ_WRAP or states
- * TCL_POLL_ALLOW_LOSSY_PROBE that it accepts the loss. Under the wrap the
- * probe reads through __real_read, so the byte it takes is always the next
- * unread one and the slot is written at most once.
+ * to compile without TCL_POLL_HAVE_READ_WRAP. Under the wrap the probe reads
+ * through __real_read, so the byte it takes is always the next unread one and
+ * the slot is written at most once.
  *
  * The slot is keyed by fd number, so a descriptor that goes away while a
  * probed byte is still pending would leave that byte attached to the next
@@ -62,63 +61,18 @@
  * -Wl,--wrap=close activates the close hook, together with
  * TCL_POLL_HAVE_CLOSE_WRAP. Without it a reused number inherits the stale
  * byte and the first read after the peer closed returns that byte instead
- * of EOF.
- *
- * A build that cannot carry the read wrap states TCL_POLL_ALLOW_LOSSY_PROBE
- * instead. The fallback then leaves the slot alone, because nothing would
- * drain it, and records every dropped byte with the probe time, so the loss
- * is a property of the build that a host can log rather than missing
- * channel input found later. */
+ * of EOF. */
 
 #define TCL_POLL_PEEKBUF_SIZE FD_SETSIZE
 
-#if !defined(TCL_POLL_HAVE_READ_WRAP) && !defined(TCL_POLL_ALLOW_LOSSY_PROBE)
-#error "tcl-poll.c drops a probed byte without TCL_POLL_HAVE_READ_WRAP; define TCL_POLL_ALLOW_LOSSY_PROBE to accept the loss"
+#ifndef TCL_POLL_HAVE_READ_WRAP
+#error "tcl-poll.c drops a probed byte without TCL_POLL_HAVE_READ_WRAP; link with -Wl,--wrap=read"
 #endif
 
 static unsigned char g_tcl_poll_peek_byte[TCL_POLL_PEEKBUF_SIZE];
 static unsigned char g_tcl_poll_peek_valid[TCL_POLL_PEEKBUF_SIZE];
 
-#ifdef TCL_POLL_ALLOW_LOSSY_PROBE
-static unsigned long g_tcl_poll_loss_bytes;
-static double g_tcl_poll_loss_micros;
-static double g_tcl_poll_loss_max_micros;
-
-static void tcl_poll_note_loss(double started_ms) {
-  double micros = (em_x11_wait_now_ms() - started_ms) * 1000.0;
-  if (micros < 0.0)
-    micros = 0.0;
-  g_tcl_poll_loss_bytes++;
-  g_tcl_poll_loss_micros += micros;
-  if (micros > g_tcl_poll_loss_max_micros)
-    g_tcl_poll_loss_max_micros = micros;
-}
-
-EMSCRIPTEN_KEEPALIVE
-unsigned int tcl_poll_loss_bytes(void) {
-  return (unsigned int)g_tcl_poll_loss_bytes;
-}
-
-EMSCRIPTEN_KEEPALIVE
-double tcl_poll_loss_micros(void) { return g_tcl_poll_loss_micros; }
-
-EMSCRIPTEN_KEEPALIVE
-double tcl_poll_loss_max_micros(void) { return g_tcl_poll_loss_max_micros; }
-
-/* A host that logs the counters per request starts each request from zero
- * instead of subtracting an earlier sample, which underflows when the
- * counter wraps and drifts when two readers sample at different times. */
-EMSCRIPTEN_KEEPALIVE
-void tcl_poll_loss_reset(void) {
-  g_tcl_poll_loss_bytes = 0;
-  g_tcl_poll_loss_micros = 0.0;
-  g_tcl_poll_loss_max_micros = 0.0;
-}
-#endif
-
-#ifdef TCL_POLL_HAVE_READ_WRAP
 extern ssize_t __real_read(int fd, void* buffer, size_t count);
-#endif
 
 #ifdef TCL_POLL_HAVE_CLOSE_WRAP
 extern int __real_close(int fd);
@@ -128,14 +82,10 @@ extern int __real_close(int fd);
 extern int __real_dup2(int old_fd, int new_fd);
 #endif
 
-/* One byte for the readiness probe, bypassing the pushback when the wrap is
- * active. */
+/* One byte for the readiness probe. It goes through __real_read, so the byte
+ * the probe takes is never served from the pushback. */
 static ssize_t tcl_poll_probe_read(int fd, char* byte) {
-#ifdef TCL_POLL_HAVE_READ_WRAP
   return __real_read(fd, byte, 1);
-#else
-  return read(fd, byte, 1);
-#endif
 }
 
 /* ---- fd readiness helpers --------------------------------------------- */
@@ -162,15 +112,11 @@ static int fd_is_readable(int fd) {
     return nbytes > 0 ? 1 : 0;
 
   /* FIONREAD failed, so the only way to answer is a non-blocking read of
-   * one byte. Keep it for the reader instead of dropping it. A build that
-   * accepts the loss records the drop and the probe time instead. */
+   * one byte. Keep it for the reader instead of dropping it. */
   int saved_flags = flags;
   if (!(flags & O_NONBLOCK))
     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
-#ifdef TCL_POLL_ALLOW_LOSSY_PROBE
-  double started_ms = em_x11_wait_now_ms();
-#endif
   char c;
   ssize_t n = tcl_poll_probe_read(fd, &c);
 
@@ -178,14 +124,10 @@ static int fd_is_readable(int fd) {
     fcntl(fd, F_SETFL, saved_flags);
 
   if (n > 0) {
-#ifdef TCL_POLL_ALLOW_LOSSY_PROBE
-    tcl_poll_note_loss(started_ms);
-#else
     if (fd >= 0 && fd < TCL_POLL_PEEKBUF_SIZE) {
       g_tcl_poll_peek_byte[fd] = (unsigned char)c;
       g_tcl_poll_peek_valid[fd] = 1;
     }
-#endif
     return 1;
   }
   if (n == 0) return 2; /* EOF → POLLIN | POLLHUP */

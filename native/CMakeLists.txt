@@ -11,7 +11,9 @@ cmake_minimum_required(VERSION 3.20)
 #   - libXrender.a     (CMake target: Xrender)     XRender
 #   - libfontconfig.a  (CMake target: fontconfig)  fontconfig shim
 #   - libXft.a         (CMake target: Xft)         Xft
-#   - libem_x11.so      (CMake target: em_x11_side)  single SIDE_MODULE for Pyodide dlopen
+#   - libX11.so, libXext.so, libXrender.so, libfontconfig.so, libXft.so and
+#     libem_x11_libc_override.so in <build>/artifacts, the split SIDE_MODULE set
+#     for Pyodide dlopen (EM_X11_BUILD_SIDE_MODULE=ON)
 #
 # The static archives expose the standard X11 include path through their
 # INTERFACE_INCLUDE_DIRECTORIES, so in-tree consumers (third-party libXt
@@ -110,17 +112,6 @@ set(EM_X11_FONTCONFIG_SOURCES em_x11/fc_stubs.c)
 set(EM_X11_XFT_SOURCES        em_x11/xft_bridge.c)
 set(EM_X11_GLX_GL4ES_SOURCES  glx/glx_gl4es.c)
 
-# Combined list used only by the side-module path -- Pyodide dlopens one
-# .so, so everything still needs to land in a single artifact there.
-set(EM_X11_ALL_SOURCES
-    ${EM_X11_LIBC_OVERRIDE_SOURCES}
-    ${EM_X11_X11_SOURCES}
-    ${EM_X11_XEXT_SOURCES}
-    ${EM_X11_XRENDER_SOURCES}
-    ${EM_X11_FONTCONFIG_SOURCES}
-    ${EM_X11_XFT_SOURCES}
-)
-
 # --- Static archives ----------------------------------------------------------
 
 # em_x11_add_static_lib(<target> <output_name> <sources...>)
@@ -167,6 +158,22 @@ target_link_libraries(Xrender    PUBLIC X11)
 target_link_libraries(fontconfig PUBLIC X11)
 target_link_libraries(Xft        PUBLIC Xrender fontconfig X11)
 
+# --- Fork runtime -------------------------------------------------------------
+#
+# The kernel is the scheduler and the image store behind fork, wait, exec and
+# signals, and it is a source of this library. It cannot go into an archive on
+# its own: the fork pass reads the per process data sections out of the module
+# it transforms, so the kernel has to be in that module. The library owns the
+# source and hands it to every fork target through the em_x11_fork component,
+# and the helper in cmake/em_x11_fork_pass.cmake adds it, so a program never
+# names the kernel path.
+set(EM_X11_FORK_KERNEL_SOURCE
+    "${CMAKE_CURRENT_SOURCE_DIR}/em_x11/fork_kernel.c")
+
+add_library(em_x11_fork INTERFACE)
+set_target_properties(em_x11_fork PROPERTIES
+    EM_X11_FORK_KERNEL_SOURCE "${EM_X11_FORK_KERNEL_SOURCE}")
+
 # JS-side bridges live in em_x11/bridges.c via EM_JS, so they're embedded in
 # libX11.a itself (works under both static link and SIDE_MODULE dlopen).
 
@@ -179,11 +186,18 @@ target_link_libraries(Xft        PUBLIC Xrender fontconfig X11)
 
 if(EM_X11_BUILD_SIDE_MODULE)
 
+    # The Emscripten toolchain sets TARGET_SUPPORTS_SHARED_LIBS to false, so
+    # add_library(SHARED) is silently turned into a static archive and the .so
+    # never appears. The objects are therefore built as a private static
+    # archive and emcc links that archive into the side module in a custom
+    # command, which keeps the compile flags here and the NEEDED list explicit.
+    set(EM_X11_SIDE_OUTPUT_DIR "${CMAKE_BINARY_DIR}/artifacts")
+
     # em_x11_add_side_module(<target> <output_name> <sources...>)
-    # -- adds a SHARED library target for the side-module (dlopen) path with
-    # standard include dirs, -fPIC, and -sSIDE_MODULE=1.
+    # -- compiles the side-module object set with -fPIC and the side-module
+    # definitions, into an archive that em_x11_link_side_module consumes.
     function(em_x11_add_side_module target output_name)
-        add_library(${target} SHARED ${ARGN})
+        add_library(${target} STATIC ${ARGN})
 
         target_include_directories(${target}
             PUBLIC  ${EM_X11_PUBLIC_HEADERS_DIR}
@@ -213,22 +227,62 @@ if(EM_X11_BUILD_SIDE_MODULE)
             EM_X11_POLL_ALLOW_BYTE_LOSS=1
         )
 
-        target_link_options(${target}
-            PRIVATE
-                "SHELL:-s SIDE_MODULE=1"
-                "SHELL:-s ERROR_ON_UNDEFINED_SYMBOLS=0"
-        )
-
         set_target_properties(${target} PROPERTIES
-            OUTPUT_NAME "${output_name}"
-            SUFFIX ".so"
+            OUTPUT_NAME "${output_name}-side"
             PREFIX "lib"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/side-objects"
+            EM_X11_SIDE_MODULE_FILE
+                "${EM_X11_SIDE_OUTPUT_DIR}/lib${output_name}.so"
         )
     endfunction()
 
+    # em_x11_link_side_module(<target> <output_name> MODULES <producer-target>...
+    #                         [EXTRA <path to another module>])
+    # -- links the archive into lib<output_name>.so and records every producer
+    # and the EXTRA module as NEEDED entries. Pyodide's dlopen cascades through
+    # that list.
+    #
+    # A producer is named as a target, so its file is reached through the
+    # module target and not through a file dependency. A file dependency on
+    # another target's custom-command output makes the Makefile generator emit
+    # the producing rule in both targets, and a parallel build then links the
+    # same .so twice from two sub-makes.
+    function(em_x11_link_side_module target output_name)
+        cmake_parse_arguments(module_link "" "" "MODULES;EXTRA" ${ARGN})
+        set(needed_paths)
+        set(needed_targets)
+        foreach(producer ${module_link_MODULES})
+            get_target_property(producer_file ${producer}
+                                EM_X11_SIDE_MODULE_FILE)
+            if(NOT producer_file)
+                message(FATAL_ERROR
+                    "${producer} is not a side module target")
+            endif()
+            list(APPEND needed_paths "${producer_file}")
+            list(APPEND needed_targets "${producer}-module")
+        endforeach()
+        set(output "${EM_X11_SIDE_OUTPUT_DIR}/lib${output_name}.so")
+        add_custom_command(
+            OUTPUT "${output}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${EM_X11_SIDE_OUTPUT_DIR}"
+            COMMAND ${CMAKE_C_COMPILER}
+                    ${CMAKE_SHARED_LINKER_FLAGS}
+                    -sSIDE_MODULE=1
+                    -sERROR_ON_UNDEFINED_SYMBOLS=0
+                    -o "${output}"
+                    -Wl,--whole-archive "$<TARGET_FILE:${target}>" -Wl,--no-whole-archive
+                    ${needed_paths} ${module_link_EXTRA}
+            DEPENDS ${target} ${module_link_EXTRA}
+            COMMENT "Linking side module lib${output_name}.so"
+            VERBATIM)
+        add_custom_target(${target}-module ALL DEPENDS "${output}")
+        if(needed_targets)
+            add_dependencies(${target}-module ${needed_targets})
+        endif()
+    endfunction()
+
     # Split side modules, matching the static-archive split and real X's
-    # shared-library layout.  The target_link_libraries calls create the
-    # NEEDED entries so Pyodide's recursive dlopen auto-cascades.
+    # shared-library layout.
     #
     #   libem_x11_libc_override.so   poll/select/fork/vfork/_exit overrides + signal delivery
     #   libX11.so               NEEDED libem_x11_libc_override.so
@@ -237,28 +291,44 @@ if(EM_X11_BUILD_SIDE_MODULE)
     #   libfontconfig.so        NEEDED libX11.so
     #   libXft.so               NEEDED libXrender.so libfontconfig.so libX11.so
 
+    # A consumer that has to load another side module first names it here,
+    # and every X module records it as a NEEDED entry. Pyodide resolves
+    # imports through the NEEDED chain only, so this is also what fixes the
+    # load order when the X modules must come after another module.
+    set(EM_X11_SIDE_MODULE_NEEDED
+        ""
+        CACHE STRING "Side modules the X modules must record as NEEDED entries")
+
     em_x11_add_side_module(em_x11_libc_override_side em_x11_libc_override ${EM_X11_LIBC_OVERRIDE_SOURCES})
+    em_x11_link_side_module(em_x11_libc_override_side em_x11_libc_override)
+
     em_x11_add_side_module(em_x11_X11_side        X11         ${EM_X11_X11_SOURCES})
-    target_link_libraries(em_x11_X11_side PRIVATE em_x11_libc_override_side)
+    em_x11_link_side_module(em_x11_X11_side X11
+        MODULES em_x11_libc_override_side EXTRA ${EM_X11_SIDE_MODULE_NEEDED})
 
     em_x11_add_side_module(em_x11_Xext_side       Xext        ${EM_X11_XEXT_SOURCES})
-    target_link_libraries(em_x11_Xext_side PRIVATE em_x11_X11_side)
+    em_x11_link_side_module(em_x11_Xext_side Xext
+        MODULES em_x11_X11_side EXTRA ${EM_X11_SIDE_MODULE_NEEDED})
 
     em_x11_add_side_module(em_x11_Xrender_side    Xrender     ${EM_X11_XRENDER_SOURCES})
-    target_link_libraries(em_x11_Xrender_side PRIVATE em_x11_X11_side)
+    em_x11_link_side_module(em_x11_Xrender_side Xrender
+        MODULES em_x11_X11_side EXTRA ${EM_X11_SIDE_MODULE_NEEDED})
 
     em_x11_add_side_module(em_x11_fontconfig_side fontconfig  ${EM_X11_FONTCONFIG_SOURCES})
-    target_link_libraries(em_x11_fontconfig_side PRIVATE em_x11_X11_side)
+    em_x11_link_side_module(em_x11_fontconfig_side fontconfig
+        MODULES em_x11_X11_side EXTRA ${EM_X11_SIDE_MODULE_NEEDED})
 
     em_x11_add_side_module(em_x11_Xft_side        Xft         ${EM_X11_XFT_SOURCES})
-    target_link_libraries(em_x11_Xft_side
-        PRIVATE em_x11_Xrender_side em_x11_fontconfig_side em_x11_X11_side)
+    em_x11_link_side_module(em_x11_Xft_side Xft
+        MODULES em_x11_Xrender_side em_x11_fontconfig_side em_x11_X11_side
+        EXTRA ${EM_X11_SIDE_MODULE_NEEDED})
 
     # GLX is deliberately skipped — pyodide-tk doesn't use OpenGL.
 
     add_custom_target(side-modules ALL
-        DEPENDS em_x11_libc_override_side em_x11_X11_side em_x11_Xext_side
-                em_x11_Xrender_side em_x11_fontconfig_side em_x11_Xft_side)
+        DEPENDS em_x11_libc_override_side-module em_x11_X11_side-module
+                em_x11_Xext_side-module em_x11_Xrender_side-module
+                em_x11_fontconfig_side-module em_x11_Xft_side-module)
 
 endif()
 

@@ -80,12 +80,6 @@ export function dumpWindows(r: RendererState): void {
   }
 }
 
-/** @deprecated kept while host/index.ts is migrated; api/debug.ts calls
- *  dumpWindows() directly via the renderer reference it holds. */
-export function installDumpHelper(_r: RendererState): void {
-  /* No-op: dump is now reached via em.debug.dumpWindows(). */
-}
-
 /** Mirrors miSpriteTrace: descend the topmost-matching child at each
  *  level. Result is the deepest matched window (== sprite trace tail). */
 function traceWalk(

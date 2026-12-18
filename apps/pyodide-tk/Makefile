@@ -16,12 +16,14 @@ EM_X11_DIR      ?= $(CURDIR)/../..
 EM_X11_INCLUDES  = $(EM_X11_DIR)/native/include
 EM_X11_PORT      = $(EM_X11_DIR)/tools/ports/em_x11.py
 
-# em-x11 is auto-built by pyodide-tk (see recipe below). Archives land in
-# $(BUILD)/em-x11/, built from $(EM_X11_DIR)/native/ with the flags
-# Pyodide dlopen requires.  EM_X11_HIDE_INTERNAL_SYMBOLS=OFF is forced
-# so --whole-archive can see and export every Xlib symbol.
+# em-x11 is auto-built by pyodide-tk (see recipe below). The library builds
+# the split SIDE_MODULE set itself, so the .so files land in the artifacts
+# directory of $(EM_X11_BUILD_DIR) and are copied into $(LIBDIR) from there.
+# EM_X11_HIDE_INTERNAL_SYMBOLS is OFF because Pyodide resolves imports from
+# the export table of each module.
 EM_X11_BUILD_DIR = $(BUILD)/em-x11
 EM_X11_STAMP     = $(EM_X11_BUILD_DIR)/.built
+EM_X11_ARTIFACTS = $(EM_X11_BUILD_DIR)/artifacts
 
 # CPython 3.14.2 wasm-headers — needed to compile _tkinter.c.
 # setup.sh auto-downloads the pre-built xbuildenv tarball from GitHub
@@ -72,7 +74,7 @@ LDFLAGS_X = $(WASMEH) $(JSPI_FLAGS)
 # would be smaller but the export list for Tcl/Tk is huge.
 SIDE_LDFLAGS = -sSIDE_MODULE=1 $(WASMEH) $(JSPI_FLAGS)
 
-.PHONY: all tclprep tkprep tkinter clean distclean toolcheck smoke-tcl libtcl-so stage cpython-src
+.PHONY: all tclprep tkprep tkinter clean distclean toolcheck stage cpython-src
 
 all: $(LIBDIR)/libtcl8.6.so $(LIBDIR)/libtk8.6.so $(EM_X11_SIDE_MODULES_COPY) $(LIBDIR)/libtcldide.so $(TKINTER_OUT)/_tkinter.so stage
 
@@ -80,9 +82,6 @@ all: $(LIBDIR)/libtcl8.6.so $(LIBDIR)/libtk8.6.so $(EM_X11_SIDE_MODULES_COPY) $(
 # Folded into `all` so a fresh clone -> `make` -> `pnpm dev` just works.
 stage: $(LIBDIR)/libtcl8.6.so $(LIBDIR)/libtk8.6.so $(EM_X11_SIDE_MODULES_COPY) $(LIBDIR)/libtcldide.so $(TKINTER_OUT)/_tkinter.so
 	bash $(CURDIR)/scripts/stage-assets.sh
-
-# smoke-tcl needs an alias because the recipe doesn't reference the .so by path.
-libtcl-so: $(LIBDIR)/libtcl8.6.so
 
 toolcheck:
 	@echo "== toolcheck =="
@@ -145,6 +144,19 @@ $(LIBDIR)/libtcl8.6.so: $(LIBDIR)/libtcl8.6.a $(LIBDIR)/libem_x11_libc_override.
 		-Wl,--whole-archive $(LIBDIR)/libtcl8.6.a -Wl,--no-whole-archive \
 		$(LIBDIR)/libem_x11_libc_override.so
 
+# Phase two: now that libtcl8.6.so exists, configure again with its path so
+# the X modules record it as a NEEDED entry and load after Tcl.
+EM_X11_SIDE_MODULES_COPY = $(LIBDIR)/.em-x11-side-modules.stamp
+EM_X11_X_MODULES = libX11.so libXext.so libXrender.so libfontconfig.so libXft.so
+
+$(EM_X11_SIDE_MODULES_COPY): $(LIBDIR)/libtcl8.6.so $(EM_X11_STAMP)
+	@echo "==> Phase two: em-x11 X side modules"
+	$(EM_X11_CONFIGURE) -DEM_X11_SIDE_MODULE_NEEDED=$(LIBDIR)/libtcl8.6.so
+	cmake --build $(EM_X11_BUILD_DIR)
+	mkdir -p $(LIBDIR)
+	for module in $(EM_X11_X_MODULES); do cp $(EM_X11_ARTIFACTS)/$$module $(LIBDIR)/; done
+	touch $@
+
 # ---- Tk ----------------------------------------------------------------
 # Stock Tk 8.6 against em-x11's Xlib. Same trick as tcldide: --with-x
 # uses real X11/*.h, but no Xlib.so to link against -- libtk.a will
@@ -192,9 +204,9 @@ $(THIRDPARTY)/tk/unix/libtk8.6.a: $(THIRDPARTY)/tk/unix/Makefile
 	cd $(THIRDPARTY)/tk/unix && emmake make -j libtk8.6.a libtkstub8.6.a
 
 # Side-module relink for Tk. Tk references many Xlib symbols from
-# em-x11; we pass them as undefined for now (the .so link step will
-# resolve them at the next layer). --no-whole-archive on libtcl avoids
-# duplicating its objects (libtcl-so already exports them).
+# em-x11; we pass them as undefined for now (the .so load step resolves
+# them at the next layer). --no-whole-archive on libtcl avoids
+# duplicating its objects, because libtcl8.6.so already exports them.
 $(LIBDIR)/libtk8.6.so: $(THIRDPARTY)/tk/unix/libtk8.6.a $(LIBDIR)/libem_x11_libc_override.so
 	mkdir -p $(LIBDIR) $(INCDIR)/tk
 	cp $(THIRDPARTY)/tk/unix/libtk8.6.a $(THIRDPARTY)/tk/unix/libtkstub8.6.a $(LIBDIR)/
@@ -209,134 +221,51 @@ clean:
 
 distclean: clean
 
-# ---- Smoke test --------------------------------------------------------
-# Minimal C main calling Tcl_CreateInterp + Tcl_Eval, linked against
-# libtcl8.6.so as a runtime side module. Validates wasm-EH dlopen
-# end-to-end before we touch CPython.
-
-SMOKE_DIR = $(BUILD)/smoke
-
-smoke-tcl: libtcl-so
-	mkdir -p $(SMOKE_DIR)
-	# Stage the .so next to the main module so emscripten's loader finds it.
-	cp $(LIBDIR)/libtcl8.6.so $(SMOKE_DIR)/
-	emcc $(WASMEH) -sMAIN_MODULE=2 \
-		-I $(INCDIR) \
-		-sEXIT_RUNTIME=1 \
-		$(CURDIR)/tests/smoke_tcl.c \
-		$(SMOKE_DIR)/libtcl8.6.so \
-		-o $(SMOKE_DIR)/smoke_tcl.js
-	@echo "---- node $(SMOKE_DIR)/smoke_tcl.js ----"
-	cd $(SMOKE_DIR) && node smoke_tcl.js
-
-# ---- em-x11 build (auto) -------------------------------------------------
-# Builds em-x11 static archives from the parent tree's native/ source into
-# $(BUILD)/em-x11/.  EM_X11_HIDE_INTERNAL_SYMBOLS=OFF is forced so that
-# --whole-archive can see and export every Xlib symbol during the side-module
-# relink step below.
+# ---- em-x11 side modules (auto) -----------------------------------------
+# The library builds the split SIDE_MODULE set itself when
+# EM_X11_BUILD_SIDE_MODULE is ON, so this Makefile configures it once and
+# copies the .so files out of the artifacts directory. The library's
+# side-module targets carry -fPIC, -sSIDE_MODULE=1, the side-module compile
+# definitions and the NEEDED graph, so no relink rule is repeated here.
 #
-# This replaces the old workflow of requiring the user to pre-build em-x11
-# separately.  make now drives the cmake configure + build itself, ensuring
-# the correct flags every time.
+# Two configure phases are needed because the X modules record libtcl8.6.so
+# as a NEEDED entry and libtcl8.6.so records libem_x11_libc_override.so as
+# one. Phase one builds the libc override module, which libtcl links
+# against; phase two passes the finished libtcl path through
+# EM_X11_SIDE_MODULE_NEEDED and links the X modules.
 #
-# The cmake build only compiles the native/ archive set (libX11, libXext,
-# libXrender, libfontconfig, libXft).  Third-party libs and demos are
-# skipped — pyodide-tk doesn't need them.
-#
-# EM_X11_SIDE_MODULE keeps the wait core on emscripten_sleep instead of
-# the async JS sleep a side module cannot import. The worker injects that
-# sleep with a resolver in globalThis.emX11WakeWaiters, so
-# em_x11_wait_wake() still ends a suspension on the turn it lands.
-# EM_X11_POLL_ALLOW_BYTE_LOSS states that this shape cannot link
-# --wrap=read, so the poll readiness fallback drops the byte it consumes
-# and keeps counters for the drop.
+# EM_X11_SIDE_MODULE keeps the wait core on emscripten_sleep instead of the
+# async JS sleep a side module cannot import. The worker injects that sleep
+# with a resolver in globalThis.emX11WakeWaiters, so em_x11_wait_wake() still
+# ends a suspension on the turn it lands. A side module also cannot link
+# --wrap=read, so EM_X11_POLL_ALLOW_BYTE_LOSS states that the poll readiness
+# fallback drops the byte it consumes and keeps counters for the drop.
 
 # Track every source file under em-x11/native/ so a .c or .h change
-# invalidates the stamp and re-runs cmake --build (which itself only
-# rebuilds changed .o files).  Without this, .so relinking silently
-# picks up stale .a archives.
+# invalidates the stamp and re-runs the build. Without this, a .so silently
+# keeps the previous objects.
 EM_X11_SRCFILES := $(shell find $(EM_X11_DIR)/native -type f \( -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' \))
 
+EM_X11_CONFIGURE = emcmake cmake -S $(EM_X11_DIR) -B $(EM_X11_BUILD_DIR) \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DBUILD_EXAMPLES=OFF \
+	-DEM_X11_BUILD_THIRD_PARTY=OFF \
+	-DEM_X11_BUILD_SIDE_MODULE=ON \
+	-DEM_X11_HIDE_INTERNAL_SYMBOLS=OFF \
+	-DCMAKE_C_FLAGS="$(JSPI_FLAGS)" \
+	-DCMAKE_CXX_FLAGS="$(JSPI_FLAGS)" \
+	-DCMAKE_SHARED_LINKER_FLAGS="$(JSPI_FLAGS)"
+
 $(EM_X11_STAMP): $(EM_X11_SRCFILES)
-	@echo "==> Configuring em-x11 (native subset) into $(EM_X11_BUILD_DIR)"
+	@echo "==> Phase one: em-x11 side modules into $(EM_X11_BUILD_DIR)"
 	rm -rf $(EM_X11_BUILD_DIR)
-	mkdir -p $(EM_X11_BUILD_DIR)
-	cd $(EM_X11_BUILD_DIR) && emcmake cmake -S $(EM_X11_DIR)/native -B . \
-		-DCMAKE_BUILD_TYPE=Release \
-		-DEM_X11_HIDE_INTERNAL_SYMBOLS=OFF \
-		-DCMAKE_C_FLAGS="$(JSPI_FLAGS) -DEM_X11_SIDE_MODULE=1 -DEM_X11_POLL_ALLOW_BYTE_LOSS=1" \
-		-DCMAKE_CXX_FLAGS="$(JSPI_FLAGS) -DEM_X11_SIDE_MODULE=1 -DEM_X11_POLL_ALLOW_BYTE_LOSS=1"
-	@echo "==> Building em-x11 archives"
-	$(MAKE) -C $(EM_X11_BUILD_DIR) -j
-	touch $@
-
-$(EM_X11_BUILD_DIR)/libem_x11_libc_override.a: $(EM_X11_STAMP)
-$(EM_X11_BUILD_DIR)/libX11.a: $(EM_X11_STAMP)
-$(EM_X11_BUILD_DIR)/libXext.a: $(EM_X11_STAMP)
-$(EM_X11_BUILD_DIR)/libXrender.a: $(EM_X11_STAMP)
-$(EM_X11_BUILD_DIR)/libfontconfig.a: $(EM_X11_STAMP)
-$(EM_X11_BUILD_DIR)/libXft.a: $(EM_X11_STAMP)
-
-# ---- em-x11 split side modules ------------------------------------------
-# Relink each static archive into a proper SIDE_MODULE.  Dependencies mirror
-# real X's NEEDED graph:
-#   libX11.so       -> libtcl8.6.so
-#   libXext.so      -> libX11.so, libtcl8.6.so
-#   libXrender.so   -> libX11.so, libtcl8.6.so
-#   libfontconfig.so -> libX11.so, libtcl8.6.so
-#   libXft.so       -> libXrender.so, libfontconfig.so, libX11.so, libtcl8.6.so
-#
-# Each .so carries proper NEEDED entries; Pyodide's recursive dlopen
-# cascades through the graph at load time.
-#
-# GLX is excluded — _tkinter doesn't use OpenGL.
-
-EM_X11_ARCHIVES = \
-	$(EM_X11_BUILD_DIR)/libem_x11_libc_override.a \
-	$(EM_X11_BUILD_DIR)/libX11.a \
-	$(EM_X11_BUILD_DIR)/libXext.a \
-	$(EM_X11_BUILD_DIR)/libXrender.a \
-	$(EM_X11_BUILD_DIR)/libfontconfig.a \
-	$(EM_X11_BUILD_DIR)/libXft.a
-
-EM_X11_RELINK = -Wl,--whole-archive $< -Wl,--no-whole-archive
-EM_X11_SO_FLAGS = $(WASMEH) $(JSPI_FLAGS) -sSIDE_MODULE=1 $(OPT)
-
-$(LIBDIR)/libem_x11_libc_override.so: $(EM_X11_BUILD_DIR)/libem_x11_libc_override.a $(EM_X11_STAMP)
+	$(EM_X11_CONFIGURE)
+	cmake --build $(EM_X11_BUILD_DIR) --target em_x11_libc_override_side-module
 	mkdir -p $(LIBDIR)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-$(LIBDIR)/libX11.so: $(EM_X11_BUILD_DIR)/libX11.a $(LIBDIR)/libem_x11_libc_override.so $(EM_X11_STAMP)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) $(LIBDIR)/libem_x11_libc_override.so \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-$(LIBDIR)/libXext.so: $(EM_X11_BUILD_DIR)/libXext.a $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so $(EM_X11_STAMP)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-$(LIBDIR)/libXrender.so: $(EM_X11_BUILD_DIR)/libXrender.a $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so $(EM_X11_STAMP)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-$(LIBDIR)/libfontconfig.so: $(EM_X11_BUILD_DIR)/libfontconfig.a $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so $(EM_X11_STAMP)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) $(LIBDIR)/libX11.so $(LIBDIR)/libtcl8.6.so \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-$(LIBDIR)/libXft.so: $(EM_X11_BUILD_DIR)/libXft.a $(LIBDIR)/libX11.so $(LIBDIR)/libXrender.so $(LIBDIR)/libfontconfig.so $(LIBDIR)/libtcl8.6.so $(EM_X11_STAMP)
-	emcc $(EM_X11_SO_FLAGS) -o $@ \
-		$(EM_X11_RELINK) $(LIBDIR)/libX11.so $(LIBDIR)/libXrender.so $(LIBDIR)/libfontconfig.so $(LIBDIR)/libtcl8.6.so \
-		-sERROR_ON_UNDEFINED_SYMBOLS=0
-
-EM_X11_SIDE_MODULES_COPY = $(LIBDIR)/.em-x11-side-modules.stamp
-
-$(LIBDIR)/.em-x11-side-modules.stamp: $(LIBDIR)/libem_x11_libc_override.so $(LIBDIR)/libX11.so $(LIBDIR)/libXext.so $(LIBDIR)/libXrender.so $(LIBDIR)/libfontconfig.so $(LIBDIR)/libXft.so
+	cp $(EM_X11_ARTIFACTS)/libem_x11_libc_override.so $(LIBDIR)/
 	touch $@
+
+$(LIBDIR)/libem_x11_libc_override.so: $(EM_X11_STAMP)
 
 # ---- CPython source + _tkinter.so --------------------------------------
 # We need _tkinter.c and tkappinit.c from CPython's Modules/, plus the

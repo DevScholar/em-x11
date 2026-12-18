@@ -37,11 +37,20 @@ define fetch_source
 	fi
 endef
 
-.PHONY: tdom prep sources
+.PHONY: tdom prep sources tcllibprep tdomprep tdomconfig tdom todminstall rljsonprep rljsonconfig rljson rljsoninstall
 
 # One command for a clean checkout. Sources come from the cache when present,
-# so this also works offline once the archives are staged.
-prep: sources tcllibprep tdomprep rljsonprep
+# so this also works offline once the archives are staged. The build steps run
+# as separate make invocations instead of prerequisites, because configure has
+# to follow the unpack and the module build has to follow configure.
+prep: sources
+	$(MAKE) tcllibprep
+	$(MAKE) tdomprep
+	$(MAKE) tdomconfig
+	$(MAKE) todminstall
+	$(MAKE) rljsonprep
+	$(MAKE) rljsonconfig
+	$(MAKE) rljsoninstall
 
 sources:
 	$(call fetch_source,$(TDOM_ARCHIVE),$(TDOM_SHA256),$(TDOM_URL))
@@ -61,7 +70,7 @@ tdomprep: sources
 	mkdir -p tdom
 	tar -C tdom --strip-components=1 -xzf $(TDOM_ARCHIVE)
 
-tdominstall: tdom
+todminstall: tdom
 	cd tdom && make install
 
 tdomclean:

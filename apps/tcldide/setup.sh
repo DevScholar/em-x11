@@ -112,6 +112,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Tcl extension packages (tDOM and rl_json)
+# ---------------------------------------------------------------------------
+# ext/ builds tDOM and rl_json into jsbuild/lib, where the runtime links them
+# in and registers the packages. The step needs the Tcl archive from above, so
+# it runs after the Tcl/Tk install.
+if compgen -G "jsbuild/lib/tdom*/libtdom*.a" > /dev/null \
+   && compgen -G "jsbuild/lib/rl_json*/librl_json*.a" > /dev/null; then
+    echo "==> Tcl extension packages already present — skipping ext prep."
+else
+    echo "==> Preparing Tcl extension packages (tDOM, rl_json) ..."
+    make -C ext prep
+fi
+
+# ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
 cat <<'EOF'

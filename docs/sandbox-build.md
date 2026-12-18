@@ -17,6 +17,66 @@ build actually needs, and how the sandbox satisfies them.
 - `wget` for the Tcl and Tk release tarballs. Present.
 - `curl` for the X.Org third-party tarballs. Present.
 
+## Fork pass host tools
+
+Fork is part of the library, so every default build needs these host tools
+beyond the wasm toolchain. `EM_X11_BUILD_THIRD_PARTY=OFF` needs them too,
+because the pass plugin is built either way.
+
+- `opt`, `llvm-link` and `llvm-dis` from one LLVM release, all three in one
+  directory. `opt` loads the pass plugin, and a plugin has no cross version
+  ABI, so it is built against the release `opt` reports.
+- The LLVM headers of that release, which the plugin compiles against.
+- A host C++ compiler that uses the same C++ runtime as the `opt` binary.
+  The plugin is a host shared object, so the Emscripten clang cannot build
+  it.
+
+The environment cache supplies all three:
+
+```sh
+bash /trae/shared/.../env/bootstrap.sh --target $HOME/em-x11-env --llvm
+. $HOME/em-x11-env/env.sh
+```
+
+`env.sh` exports `EM_X11_FORK_OPT`. The `c++` wrapper in `$HOME/em-x11-env/bin`
+is the compiler the host `opt` was built with, so the plugin and `opt` share
+one libc++. `EM_X11_FORK_LLVM_INCLUDE` defaults to `include` beside `opt`, and
+the build finds the host compiler on `PATH` while skipping the Emscripten SDK,
+whose clang targets wasm.
+
+Three cache variables override the discovery, `EM_X11_FORK_OPT`,
+`EM_X11_FORK_LLVM_INCLUDE` and `EM_X11_FORK_HOST_CXX`. The order is the
+explicit variable, `opt` on `PATH`, then the prefixes a host LLVM or the
+Emscripten SDK uses, including `/usr/lib/llvm-*/bin` and
+`$HOME/em-x11-env/llvm/bin`. Whichever `opt` is found decides the release the
+plugin is built for, so a host with another LLVM needs no flag.
+
+The plugin lives in `build/fork-pass/` and is cached across builds. A sentinel
+next to it records the LLVM version of `opt`, the digest of the pass source and
+the compile flags, plus the compiler and include directory. A build reuses the
+plugin when everything matches and rebuilds it when one item changed, and the
+log says which happened and which LLVM was used:
+
+```text
+-- Fork pass plugin: reusing build/fork-pass/forkable_coroutinize.so for LLVM 23.0.0git (/path/to/opt)
+-- Fork pass plugin: rebuilding for LLVM 23.1.0git (/path/to/opt)
+```
+
+A rebuild ends with one `opt` run that loads the plugin over a two line module
+and writes the sentinel only after it passed, so a wrong C++ runtime or a
+broken source stops the build with the loader output and the next build tries
+again.
+
+Configure stops only when a tool is missing:
+
+- no `opt` in the explicit variable, on `PATH` or in a common prefix
+- `llvm-link` or `llvm-dis` missing next to `opt`
+- the LLVM headers missing beside `opt` and in the common prefixes
+- no host C++ compiler, or one that reports a wasm target
+
+A version difference is not an error. The plugin is rebuilt against the `opt`
+that was found.
+
 ## Removed: autoconf
 
 `apps/tcldide/Makefile` used to run `autoconf` in `unix/` right after
