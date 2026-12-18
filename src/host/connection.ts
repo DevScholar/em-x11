@@ -105,9 +105,25 @@ export function makeSideModuleSurface(
 /* Handoff slot used by launchClient so Host.openDisplay (called from
  * inside the wasm's main()) can find which Module instance is
  * currently booting. Because launchClient awaits serially, only one
- * launch can be pending at a time. */
+ * launch can be pending at a time.
+ *
+ * `resolve`/`reject` settle the launch promise. They fire when
+ * XOpenDisplay binds the connection, not when the Emscripten factory
+ * resolves: with Asyncify, callMain awaits _main, and an event-loop
+ * app's main never returns, so the factory promise stays pending
+ * forever. The connection handshake is the first point where the
+ * client is genuinely usable. */
 interface PendingLaunch {
   connId: number;
+  settled: boolean;
+  resolve: (result: LaunchResult) => void;
+  reject: (err: unknown) => void;
+  handleExit: () => void;
+}
+
+interface LaunchResult {
+  connId: number;
+  module: EmscriptenModule;
 }
 
 export class ConnectionManager {
@@ -139,20 +155,39 @@ export class ConnectionManager {
    *  Host.openDisplay allocates during the module's startup path.
    *
    *  Sequencing (the subtle part): wasm main() runs during
-   *  `loadWasm`'s awaited factory. main() calls XOpenDisplay very
-   *  early, which synchronously re-enters Host.openDisplay. We stash
-   *  a PendingLaunch slot before the await so openDisplay can record
-   *  the new connId into it; once loadWasm resolves we have the
-   *  Module and both sides of the pair, and we stitch them together.
+   *  `loadWasm`'s factory. main() calls XOpenDisplay very early, which
+   *  synchronously re-enters Host.openDisplay. We stash a PendingLaunch
+   *  slot before starting the load so openDisplay can record the new
+   *  connId into it and settle the launch promise.
+   *
+   *  The promise settles on that handshake rather than on loadWasm's
+   *  resolution. Under Asyncify, callMain awaits _main, and an
+   *  event-loop app (twm, xeyes, xcalc) never returns from main, so
+   *  waiting for the factory would hang forever. loadWasm's own
+   *  settlement still matters for two cases: a client that never opens
+   *  a display (reject), and a load failure after the handshake (close
+   *  the orphan connection).
    *
    *  Launches are serialized — if two callers race, the second will
    *  see pendingLaunch and throw. In practice callers await each
    *  launchClient in order. */
-  async launchClient(opts: LoadOptions): Promise<{ connId: number; module: EmscriptenModule }> {
+  async launchClient(opts: LoadOptions): Promise<LaunchResult> {
     if (this.pendingLaunch) {
       throw new Error('em-x11: launchClient is not reentrant; await the previous launch first');
     }
-    const pending: PendingLaunch = { connId: 0 };
+    let settleResolve!: (result: LaunchResult) => void;
+    let settleReject!: (err: unknown) => void;
+    const ready = new Promise<LaunchResult>((resolve, reject) => {
+      settleResolve = resolve;
+      settleReject = reject;
+    });
+    const pending: PendingLaunch = {
+      connId: 0,
+      settled: false,
+      resolve: settleResolve,
+      reject: settleReject,
+      handleExit: () => {},
+    };
     this.pendingLaunch = pending;
 
     /* Exit-cleanup hooks. Multiple paths because Emscripten's exit
@@ -183,6 +218,7 @@ export class ConnectionManager {
       exitedHandled = true;
       this.close(cid);
     };
+    pending.handleExit = handleExit;
     const factoryQuit = (_status: number, toThrow: unknown): void => {
       handleExit();
       throw toThrow;
@@ -191,36 +227,62 @@ export class ConnectionManager {
       handleExit();
     };
 
-    let module: EmscriptenModule;
-    try {
-      module = await loadWasm({
-        ...opts,
-        quit: factoryQuit,
-        onExit: factoryOnExit,
-        moduleOverrides: {
-          emX11Host: this.host,
-          emX11NoAutoStart: true,
-        },
-      });
-    } catch (err) {
-      /* loadWasm rejected after wasm main() already called XOpenDisplay:
-       * a Connection + possibly deferred Exposes were inserted during
-       * the await. Without cleanup, the orphan Connection lingers
-       * forever and a later bindModule(undefined) — which picks the
-       * "most-recently-opened" conn — would land on this dead slot. */
-      if (pending.connId !== 0) {
-        this.pendingExposes.delete(pending.connId);
-        this.close(pending.connId);
-      }
-      throw err;
-    } finally {
-      this.pendingLaunch = null;
-    }
+    const loadPromise = loadWasm({
+      ...opts,
+      quit: factoryQuit,
+      onExit: factoryOnExit,
+      moduleOverrides: {
+        emX11Host: this.host,
+        emX11NoAutoStart: true,
+      },
+    });
+    loadPromise.then(
+      (module) => {
+        if (pending.settled) return;
+        if (pending.connId !== 0) {
+          this.completeLaunch(pending, module);
+          return;
+        }
+        /* main() returned without ever calling XOpenDisplay. */
+        pending.settled = true;
+        if (this.pendingLaunch === pending) this.pendingLaunch = null;
+        pending.reject(
+          new Error(`em-x11: wasm at ${opts.glueUrl} finished loading without calling XOpenDisplay`),
+        );
+      },
+      (err: unknown) => {
+        /* loadWasm rejected after wasm main() already called XOpenDisplay:
+         * a Connection + possibly deferred Exposes were inserted during
+         * the load. Without cleanup, the orphan Connection lingers
+         * forever and a later bindModule(undefined) — which picks the
+         * "most-recently-opened" conn — would land on this dead slot. */
+        if (pending.connId !== 0) {
+          this.pendingExposes.delete(pending.connId);
+          this.close(pending.connId);
+        }
+        if (!pending.settled) {
+          pending.settled = true;
+          if (this.pendingLaunch === pending) this.pendingLaunch = null;
+          pending.reject(err);
+        }
+      },
+    );
+    return ready;
+  }
+
+  /** Finish a launch once the client has opened its display. Binds the
+   *  exit-aware ccall surface, drains deferred Exposes, and settles the
+   *  launch promise. Called from open() on the handshake path and from
+   *  the loadWasm resolution handler for clients whose main() returns
+   *  before the connection is observed (defensive; open() normally runs
+   *  first because main() calls XOpenDisplay synchronously). */
+  private completeLaunch(pending: PendingLaunch, module: EmscriptenModule): void {
     const conn = this.connections.get(pending.connId);
     if (!conn) {
-      throw new Error(
-        `em-x11: wasm at ${opts.glueUrl} finished loading without calling XOpenDisplay`,
-      );
+      pending.settled = true;
+      if (this.pendingLaunch === pending) this.pendingLaunch = null;
+      pending.reject(new Error('em-x11: connection disappeared before the launch completed'));
+      return;
     }
     /* Wrap ccall so ExitStatus throws from wasm event handlers trigger
      * connection cleanup. Store a ModuleCcallSurface wrapper on conn.module
@@ -228,34 +290,23 @@ export class ConnectionManager {
      * original module.ccall reference before this assignment, it would
      * bypass exit handling and leave dangling host-side state. */
     const rawCcall = module.ccall.bind(module);
-    const safeModule: ModuleCcallSurface = {
+    conn.module = {
       ccall(name, ret, argTypes, args) {
         try {
           return rawCcall(name, ret, argTypes, args);
         } catch (err) {
 
           if (err && (err as { name?: string }).name === 'ExitStatus') {
-            handleExit();
+            pending.handleExit();
             return undefined;
           }
           throw err;
         }
       },
     };
-    conn.module = safeModule;
-    /* Push the user's keyboard layout into the client's keysym_table
-     * before any KeyPress is dispatched (Xt caches the keymap on first
-     * key event; missed entries become invisible forever -- see
-     * project_em_x11_keysym_table_prepop). Fire-and-forget the Promise;
-     * the layout fetch is already in flight from Host construction so
-     * this typically resolves before the next animation frame. */
-    void this.host.keyboardLayout.applyToModule(module);
-    /* Drain Exposes that were deferred while conn.module was null.
-     * onWindowMap / onWindowConfigure parked them here; now that the
-     * client's queue is reachable via ccall, push them through. The
-     * client's main() has already suspended in XNextEvent's
-     * emscripten_sleep (JSPI), so the pushed events wake it on the
-     * next yield and its handler paints the window content. */
+    /* open() already pushed the keyboard layout, and the Exposes parked
+     * while the connection had no Module can now be delivered. main() is
+     * still inside XOpenDisplay, so the client's queue is reachable. */
     const deferred = this.pendingExposes.get(pending.connId);
     if (deferred) {
       for (const winId of deferred) {
@@ -263,7 +314,9 @@ export class ConnectionManager {
       }
       this.pendingExposes.delete(pending.connId);
     }
-    return { connId: pending.connId, module };
+    pending.settled = true;
+    if (this.pendingLaunch === pending) this.pendingLaunch = null;
+    pending.resolve({ connId: pending.connId, module });
   }
 
   /** Synchronous half of posix_spawn: pre-allocate a connId, create a
@@ -339,7 +392,6 @@ export class ConnectionManager {
       module: this.defaultModule ?? rawModule,
       ownedWindows: new Set(),
     });
-    if (this.pendingLaunch) this.pendingLaunch.connId = connId;
 
     /* Side-module path (Pyodide dlopen): the EM_JS bridges in bridges.c
      * read Module['emX11Host'] on every call, but `Module` in a side
@@ -356,6 +408,18 @@ export class ConnectionManager {
      * Fire-and-forget: the Host constructor already started the fetch,
      * so the Promise is typically already resolved by now. */
     void this.host.keyboardLayout.applyToModule(rawModule);
+
+    /* This call is the launch handshake for a client loaded through
+     * launchClient. Settle now: main() is live and has an open display,
+     * which is everything Process.ready promises. Waiting for the
+     * Emscripten factory would never settle for an event-loop app. */
+    if (this.pendingLaunch && !this.pendingLaunch.settled) {
+      this.pendingLaunch.connId = connId;
+      this.completeLaunch(
+        this.pendingLaunch,
+        rawModule as unknown as EmscriptenModule,
+      );
+    }
 
     return { connId, xidBase, xidMask };
   }

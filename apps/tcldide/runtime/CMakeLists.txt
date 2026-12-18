@@ -142,15 +142,55 @@ target_compile_options(tcldide-runtime-tk PRIVATE
     ${TCLDIDE_WARN_FLAGS}
 )
 
+# ---- default Host bundle ------------------------------------------------
+#
+# src/default-host.ts compiles to build/artifacts/em-x11-default-host.js
+# through Vite. The Tk link inlines that file with --pre-js, so a stale
+# copy ships an old Host without any build error. Generate it here and
+# make the link depend on the artifact instead of asking the caller to
+# remember `pnpm build:host`.
+#
+# No network access is involved. Vite and its plugins come from
+# node_modules, which `pnpm install` already populated.
+
+set(EM_X11_HOST_BUNDLE "${EM_X11_LIB_DIR}/em-x11-default-host.js")
+
+find_program(NODE_EXECUTABLE node)
+if(NOT NODE_EXECUTABLE)
+    message(FATAL_ERROR "tcldide-runtime-tk: node not found. The default Host bundle is produced by Vite.")
+endif()
+set(EM_X11_VITE "${EM_X11_DIR}/node_modules/vite/bin/vite.js")
+if(NOT EXISTS "${EM_X11_VITE}")
+    message(FATAL_ERROR "tcldide-runtime-tk: ${EM_X11_VITE} missing. Run pnpm install in ${EM_X11_DIR}.")
+endif()
+
+# Every TypeScript source under src/ can end up in the bundle, so any of
+# them counts as a dependency. CONFIGURE_DEPENDS makes the glob re-run at
+# build time so a newly added file is picked up without a manual
+# reconfigure.
+file(GLOB_RECURSE EM_X11_HOST_SOURCES CONFIGURE_DEPENDS
+    "${EM_X11_DIR}/src/*.ts"
+)
+list(APPEND EM_X11_HOST_SOURCES
+    "${EM_X11_DIR}/vite.host.config.ts"
+    "${EM_X11_DIR}/package.json"
+)
+
+add_custom_command(
+    OUTPUT "${EM_X11_HOST_BUNDLE}"
+    COMMAND "${NODE_EXECUTABLE}" "${EM_X11_VITE}" build -c vite.host.config.ts
+    WORKING_DIRECTORY "${EM_X11_DIR}"
+    DEPENDS ${EM_X11_HOST_SOURCES}
+    COMMENT "Building the em-x11 default Host bundle"
+    VERBATIM
+)
+add_custom_target(em_x11_host_bundle DEPENDS "${EM_X11_HOST_BUNDLE}")
+add_dependencies(tcldide-runtime-tk em_x11_host_bundle)
+
 # The port injects the default Host only during the compile phase, and
 # CMake compiles and links as separate emcc invocations, so the --pre-js
-# from process_args never reaches the link. Add it here as well, guarded
-# by an existence check so a library-only checkout still links.
-if(EXISTS "${EM_X11_LIB_DIR}/em-x11-default-host.js")
-    set(_em_x11_host_prejs "SHELL:--pre-js ${EM_X11_LIB_DIR}/em-x11-default-host.js")
-else()
-    set(_em_x11_host_prejs "")
-endif()
+# from process_args never reaches the link. Add it here as well.
+set(_em_x11_host_prejs "SHELL:--pre-js ${EM_X11_HOST_BUNDLE}")
 
 target_link_options(tcldide-runtime-tk PRIVATE
     "SHELL:--use-port=${_port_script}"
@@ -183,3 +223,29 @@ set_target_properties(tcldide-runtime-tk PROPERTIES
     SUFFIX ".js"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/artifacts/tcldide-runtime-tk"
 )
+
+# add_dependencies only orders the Host build before the link. LINK_DEPENDS
+# makes the file a real link input, so a rebuilt Host relinks the runtime
+# instead of leaving the previous inline copy in place.
+set_property(TARGET tcldide-runtime-tk APPEND PROPERTY LINK_DEPENDS "${EM_X11_HOST_BUNDLE}")
+
+# ---- probe harness bundle -----------------------------------------------
+#
+# The application-path probe imports the TypeScript API under src/, so it
+# needs its own Vite bundle. That bundle is not a runtime input, which is
+# why this target is not part of ALL. artifacts.mjs holds the dependency
+# list for both probe bundles and skips the build when one is current, so
+# calling the target twice costs nothing.
+#
+# run-child.sh calls the same script directly, so a probe run works
+# without a configured CMake build directory.
+
+set(EM_X11_PROBE_ARTIFACTS "${EM_X11_DIR}/tools/probes/tk/artifacts.mjs")
+if(EXISTS "${EM_X11_PROBE_ARTIFACTS}")
+    add_custom_target(tk_probe_app_bundle
+        COMMAND "${NODE_EXECUTABLE}" "${EM_X11_PROBE_ARTIFACTS}" --build app
+        WORKING_DIRECTORY "${EM_X11_DIR}"
+        COMMENT "Building the tcldide probe app bundle"
+        VERBATIM
+    )
+endif()

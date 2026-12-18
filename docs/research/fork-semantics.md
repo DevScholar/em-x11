@@ -1,6 +1,6 @@
 # Fork semantics research
 
-Research date 2026-12-15. Work is on a local branch, nothing pushed.
+Research date 2026-12-15, last measured 2026-12-16. Work is on a local branch, nothing pushed.
 
 The question is whether HardwareJS style fork support can be added to a stock Emscripten toolchain through an out-of-tree LLVM pass plugin, without editing or rebuilding Emscripten, and without mixing coroutine continuations and JSPI inside one function.
 
@@ -345,7 +345,7 @@ The kernel asks for the libc path at runtime. `__heap_base` and `sbrk` are weak,
 
 Limits of the current primitive.
 
-- The libc arena copy is capped at 16 KiB and the static span at 8 KiB. A process that allocates past the cap keeps the region above its own break shared with every other process.
+- The libc arena copy is capped at `FORKABLE_ARENA_MAX`, which is 1 MiB by default, and the static span at 8 KiB. A fork whose break is past the cap reports `ENOMEM` instead of starting a child. A process that allocates past the cap after a fork still shares the region above it with its live children.
 - The span starts at the lowest mutable program global, which the linker places before the libc statics because the program object precedes the archive. A program with no mutable global in the data section would move that start.
 - The scheduler is cooperative and single threaded. Only one process runs at a time and a process switches only at a suspend.
 - The image size is fixed at 64 KiB, the process table has eight slots and the shadow stack holds sixteen frames.
@@ -614,7 +614,9 @@ because the pass emitted the region tables only when it saw a fork call, and a m
 
 The start state globals produced a second failure. They started as plain globals, so the pass listed them in the private region table and `run_fork_libc.sh` failed with `private regions 6 bytes 24` where it expects one int. The start state belongs to the instance, not to a process, so the five globals moved into the shared section and the table went back to one entry.
 
-The limits are in the host protocol and in the loader. One exec can be pending per instance, because the kernel keeps a single exec slot, so two processes cannot exec at the same time. The host has to call `forkable_kernel_complete_exec` and then `forkable_kernel_resume`, and if it never does the parent stays blocked forever. The path map lives in JavaScript and there is no filesystem behind it, no `PATH` search, no shebang and no interpreter. The argument and environment strings are copied through the kernel rather than inherited, so the environment is whatever the parent passed and not the parent runtime state. The caps are fixed sizes in the kernel. The first instance has to stay alive because it holds the process table and the parent frame, so this is not a way to replace the whole instance.
+The limits are in the host protocol and in the loader. The kernel keeps eight exec slots, but the process table holds eight entries including the script, so seven processes can be out and the eighth fork reports minus one with `EAGAIN`. That is the real ceiling, and the shell demo measures it: seven stages fill the table and every exec slot they take is busy at the same time. The host reads a slot by number and asks `forkable_kernel_exec_slot_used` for every slot, because the last request the kernel reported can already be an older one when a resume that moved bytes also made the parent take another exec. `forkable_kernel_exec_slot_peak` reports the largest number of slots that were in use together. The host has to call `forkable_kernel_complete_exec_slot` and then `forkable_kernel_resume`, and if it never does the parent stays blocked forever. The path map lives in JavaScript and there is no filesystem behind it, no `PATH` search, no shebang and no interpreter. The argument and environment strings are copied through the kernel rather than inherited, so the environment is whatever the parent passed and not the parent runtime state. The caps are fixed sizes in the kernel. The first instance has to stay alive because it holds the process table and the parent frame, so this is not a way to replace the whole instance.
+
+Waiting for a free slot instead of refusing is possible but deadlocks. The request would park in a new state, `complete_exec_slot` would move one waiter back to the queue, and the exec call would have to allocate and stage again when its frame resumes, because the staging buffers are global and a second request would overwrite the first. The host already treats run status 7 as a wait, so it needs no new call. The deadlock is the reason not to do it. Programs can be blocked on a pipe whose only writer is the process waiting for a slot, and then nothing in the instance can move. A refusal fails one command at once and is visible in the exit code. With eight slots the question is closed anyway, because the process table refuses the eighth fork before the slot table can fill. A ninth slot would need a ninth process entry, and one entry costs a 64 KiB image slice, so the process table is the thing to grow if a workload ever needs more.
 
 ## libc fork and execve
 
@@ -641,7 +643,7 @@ The kernel keeps a descriptor table in each process entry and four pipe objects 
 
 `read` and `write` park the frame instead. The request records the descriptor, the buffer and the byte count, and the turn either moves bytes or blocks the process. A read on an empty pipe blocks while a writer exists and returns zero when the last write end is gone, which is the end of the stream. A write to a full pipe blocks until the reader drains it, and a write can return fewer bytes than asked, so a writer has to loop. A write with no reader left returns minus one instead of raising a signal.
 
-The exec path carries the table across instances. The kernel exports the inherited pipe descriptors with their direction and pipe token, the host attaches the write ends to the second instance as relays, and a write on a relay stops the second instance with run status 3. The host copies the bytes into a staging buffer in the first instance, forwards them into the pipe and resumes the second instance with the accepted count. The pipe itself never leaves the first instance.
+The exec path carries the table across instances. The kernel exports the inherited pipe descriptors with their direction and pipe token, the host attaches the write ends to the second instance as relays, and a write on a relay stops the second instance with run status 3. The host copies the bytes into a staging buffer in the first instance, forwards them into the pipe and resumes the second instance with the accepted count. The pipe itself never leaves the first instance. A relay descriptor is exported too, so a program that execs a program hands the nested one the same pipe. The host gives every instance a token it allocates itself, so the token in a nested descriptor names an endpoint the host already recorded, and the bytes reach the instance that owns the pipe no matter how many levels sit between.
 
 ```sh
 bash temp/fork-pipe/run_pipe.sh
@@ -664,7 +666,7 @@ In the second demo the child moves the write end to descriptor 1 with `dup2`, cl
 
 The first attempt printed `pipe parent 0`. The pipe was created in the root ramp, before `forkable_kernel_run`, and the run reset the process table, which cleared the descriptor table that `pipe` had just filled. The child then had no pipe, the parent returned minus one and the run drained with exit code zero. The run now saves and restores process zero's table across the reset, and a pipe slot is released when both ends close.
 
-The limits are in the table and in the relay. The kernel holds 16 descriptors per process and four pipes, each with a 128 byte buffer, so a larger transfer has to loop and several pipes can starve a fifth one. There is no `pipe2` flag handling, no `F_DUPFD` and no `SIGPIPE`. A relayed write is accepted once, and the host fails if the pipe has no room instead of waiting for the reader. Readiness, timeouts and reads on a relayed descriptor are in the next section.
+The limits are in the table and in the relay. The kernel holds 16 descriptors per process and eight pipes, each with a 128 byte buffer, so a larger transfer has to loop and several pipes can starve a later one. There is no `pipe2` flag handling and no `F_DUPFD`. A write into a pipe with no reader left raises `SIGPIPE` through the modeled signal table, which is why the private name line that lost its reader died with exit 141 until the descriptor numbers were fixed. A relayed write is accepted once per turn with the bytes that fit, and a turn with no room parks the process on a 16 entry wait queue until the host measures room in the pipe and wakes the oldest waiter for that token. A relayed read that finds the pipe empty and a writer still alive parks on the same queue, and the instance that owns the pipe records the token when a write lands or the last writer closes, so the host wakes the oldest waiter from that record instead of measuring the pipe. Wakeups are per token and in arrival order, so two programs that wait on the same pipe are served in turn instead of racing in the same order every round. Readiness and timeouts on a relayed descriptor are in the next section.
 
 ## poll, select and nonblocking descriptors
 
@@ -672,7 +674,7 @@ A descriptor carries a flag word, and `fcntl` with `F_SETFL` or `F_GETFL` change
 
 A positive timeout has no clock behind it, so it parks the same way a negative one does. A zero timeout returns at once with the count of ready entries, which is what the demo uses to check an empty nonblocking pipe.
 
-A read on a descriptor inherited into the second instance is relayed the other way. The kernel exports the read ends as well as the write ends, the host marks them with `forkable_kernel_attach_relay_read`, and a read stops the second instance with run status 4. The host moves the bytes out of the pipe into the staging buffer in the first instance, copies them into the second image and resumes with the count. A relayed read that finds the pipe empty and still open returns minus one rather than blocking, because no wake source crosses the two instances.
+A read on a descriptor inherited into the second instance is relayed the other way. The kernel exports the read ends as well as the write ends, the host marks them with `forkable_kernel_attach_relay_read`, and a read stops the second instance with run status 4. The host moves the bytes out of the pipe into the staging buffer in the first instance, copies them into the second image and resumes with the count. A relayed read that finds the pipe empty and still open returns minus one rather than blocking, and the waiter goes on the read queue with the endpoint recorded against the pipe, so the wake reaches the instance that reads even when the owner sits two execs further up.
 
 ```sh
 bash temp/fork-poll/run_poll.sh
@@ -693,6 +695,454 @@ In the first demo the program checks an empty nonblocking pipe, then forks a pro
 
 In the second demo the parent writes five bytes, closes the write end before the fork, and the child moves the read end to descriptor 0 and execs. The new program reads the relayed descriptor, gets five bytes, reads again and gets zero because no writer is left. It returns 5 * 10 + 1 = 51 and the parent returns 2 * 100 + 51 = 251.
 
+
+## Child frames created inside a resume
+
+A call to a suspendable function is lowered to a child frame that the kernel schedules. The frame is created during the caller resume, and a callee that parks on a descriptor request during that same resume creates it while the process entry already holds the request. The push used to happen after the descriptor and wait checks, so the kernel completed the write, queued the process again and resumed the caller, which read a child promise that had never run. The child then exited zero without running the helper. The push now happens directly after the resume and before anything else in the turn, so the helper runs on its own turn and the caller continues only once the result is written.
+
+Ready-made guard for the case.
+
+```sh
+bash temp/fork-helper-return/run_child_result.sh
+```
+
+```text
+helper parent 443
+chain parent 40100
+```
+
+The first case forks once and the child returns a helper that writes three bytes and returns 123, so the parent returns 3 * 100 + 2 * 10 + 123 = 443. The second forks twice and both children return their helper, which packs into two reaped children, 200 and 105. Both cases exited zero before the fix.
+
+## pipe2 and SIGPIPE
+
+`pipe2` passes its open flags to the same pair creation, and `O_NONBLOCK` lands on both ends. A write into a pipe with no reader checks the reader count before the free space, so a broken pipe reports the default action even when the buffer has room. With the default handler the kernel ends the writer with 141, the shell convention of 128 plus the signal number. With any other handler the write returns minus one and the process continues. The handler setting lives in the process entry, so a forked child inherits it and an exec resets it.
+
+```sh
+bash temp/fork-sigpipe/run_sigpipe.sh
+```
+
+```text
+sigpipe parent 134107
+```
+
+134107 is one probe * 100000 + two reaped children * 10000 + 141 * 100 + 7. The probe reads an empty nonblocking pair and writes two bytes into it. The two children write into a pipe whose read end was closed before the fork, one with the default handler and one that ignores the signal.
+
+At this point only SIGPIPE is modelled, an installed handler is never called, `raise` and `kill` are absent, and `pipe2` ignores every flag except `O_NONBLOCK`. The next section lifts the signal limit.
+
+## Signals
+
+The kernel keeps one handler table per process for SIGUSR1, SIGUSR2, SIGPIPE and SIGTERM. The table holds the raw `signal` handler, so 0 is the default action, the Emscripten `SIG_IGN` value `-2` is the ignored form and anything else is a function the kernel calls. The pass rewrites `signal` when the number is a constant in that set, and rewrites `kill` and `raise` into kernel calls with the same signature, so no suspend is needed. A fork copies the table and clears a pending mask, an exec resets the table to the default action.
+
+Delivery happens at a turn of the target, never inside the sender. `kill` records a bit in the target pending mask and makes a blocked target runnable. At the start of the target turn the kernel walks the mask, in number order, and either ends the process with 128 plus the number for the default action, or calls the handler in the target image and then reports minus one from the request the frame was parked on. The same walk runs directly after a resume, so a `raise` or a `kill` to the process that owns the frame lands before the frame returns a value. A parked `read`, `write`, `poll`, `select` or `waitpid` reports minus one, which is the interrupted behaviour a real kernel gives.
+
+`SIGPIPE` now reads the same table. The default action ends the writer with 141 as before, and both the ignored form and an installed handler let the write return minus one. A handler is also queued, so it runs at the next turn of the writer.
+
+```sh
+bash temp/fork-signals/run_signals.sh
+```
+
+```text
+signals parent 2430341
+```
+
+2430341 is one parent handler hit * 1000000 + 143 * 10000 + 3 * 100 + 41. Three children block on a read of their own pipe. The first dies from the default SIGTERM action, so its status byte is 143. The second ignores SIGTERM and raises it itself, then reads one byte and exits 3. The third installs a handler for SIGUSR1, the parent sends the signal, the handler runs and the read returns minus one, so it exits 40 + 1. Before it returns it sends SIGUSR2 to the parent, whose wait returns minus one once and then reaps the child on the retry.
+
+## Close on exec
+
+`O_CLOEXEC` is carried per descriptor. `pipe2` sets it on both ends, `fcntl` supports `F_GETFD` and `F_SETFD` with `FD_CLOEXEC`, `dup2` clears it on the new descriptor and `close` clears it with the slot. An exec closes every flagged descriptor before anything else, on both the image swap path and the second instance path. The export to the host runs after the walk, so a flagged end is not handed to the new instance and its reference count is dropped, which lets the other end of the pipe reach the end of the stream.
+
+```sh
+bash temp/fork-cloexec/run_cloexec.sh
+```
+
+```text
+cloexec parent 1127 execfds 1 child 7
+```
+
+The child holds three pipes. The first pair comes from `pipe2` with `O_CLOEXEC`, the second pair gets `FD_CLOEXEC` through `fcntl`, and the third pair stays open. The child duplicates the plain write end to descriptor 1 and execs, so the export holds one descriptor, the parent reads the 11 byte message, gets the end of the stream and reaps exit code 7. The new program also writes to descriptor 6, the flagged write end, and gets minus one because the descriptor is no longer there.
+
+## EINTR and signal masks
+
+An interrupted request now reports the failure a real kernel reports. The kernel writes the errno value through the weak `__errno_location` hook while the target image is active, then saves the image, so the value survives the switch. Emscripten does not use the Linux numbers. Its `bits/errno.h` maps `EINTR` to the WASI value 27 and `EPIPE` to 64, and the first build returned the wrong code because the kernel used 4 and 32. A wait that is interrupted or returns without a child leaves the caller status variable alone, so the pass only writes it when the result is a pid.
+
+`sigaction` and `sigprocmask` are lowered the same way as `signal`. The kernel reads the action and the set with the compiler layout, keeps the handler, the handler mask and the process mask in the process entry, and shifts the set bits because a `sigset_t` numbers its bits from one. A masked signal stays in the pending mask and is delivered once `sigprocmask` lifts the block. While a handler runs, its own signal and the `sa_mask` from the action are blocked, and the previous mask is restored afterwards. An exec resets the handler table and keeps the mask.
+
+```sh
+bash temp/fork-signal-mask/run_mask.sh
+```
+
+```text
+mask parent 111115
+```
+
+The parent installs a SIGUSR1 handler, blocks the signal, forks, and the child sends SIGUSR1 and writes one byte. The first read takes the byte without a handler call because the signal is masked. The parent unblocks the signal, reads again, and the pending signal is delivered at the turn, so the handler runs and the read reports minus one with `EINTR`. 111115 is the five probes and the child exit code 5 in one number.
+
+## A signal into the second instance
+
+A pid that exec'd out of this instance has no live slot in the process table, so `kill` cannot deliver to it directly. The kernel records the target and the number and stops the run with status 5 instead. The host reads the pair with `forkable_kernel_remote_signal_pid` and `forkable_kernel_remote_signal_number`, calls `forkable_kernel_deliver_signal` in the module that runs the new program, and resumes that module. The delivery lands on the target turn, where the handler runs and a host request the process is parked on reports minus one with `EINTR`.
+
+The demo runs the two instances in turns. The new program writes a readiness byte, the host carries it into the parent pipe, and the parent reads it and sends SIGUSR1. The new program answers through the same relay, and the parent reaps it.
+
+```sh
+bash temp/fork-signal-instance/run_signal_instance.sh
+```
+
+```text
+signal instance parent 111063 child 43
+```
+
+111063 is the two byte counts, the answer byte and the child status, and the child status 43 is 40 plus two for `EINTR` plus one handler call. The host maps the exec'd pid to pid 1 of the second instance, because each instance numbers its own processes from one.
+
+## SA_RESTART and sigsuspend
+
+`sigaction` now keeps the action flags. When a handler that carries `SA_RESTART` interrupts a parked `read`, `write`, `poll`, `select` or `waitpid`, the kernel leaves the request in place instead of failing it, so the next turn reissues it against the current descriptor or child state. A turn that delivers several signals restarts only when every handler in that turn carries the flag. `sigsuspend` never restarts, whatever its handler says.
+
+`sigsuspend` is lowered like `read`, with a request, a suspend and a result. The request keeps the caller mask and installs the one from the argument. The turn parks the process as blocked and nothing but a signal makes it runnable. The delivery runs the handler under the sigsuspend mask, then restores the mask from before the call and reports minus one with `EINTR`.
+
+```sh
+bash temp/fork-restart/run_restart.sh
+bash temp/fork-sigsuspend/run_suspend.sh
+```
+
+```text
+restart parent 11111
+suspend parent 11123
+```
+
+The first demo forks twice. One child sends SIGUSR1, whose handler carries `SA_RESTART`, and writes a byte, so the parent read returns the byte. The other child sends SIGUSR2 to a handler without the flag, so the same read returns minus one with `EINTR`. The second demo blocks SIGUSR1, lets the child send it, and calls `sigsuspend` with an empty mask. The handler runs, the call fails with `EINTR`, and the mask from before the call is back.
+
+## A signal while the second instance runs
+
+The second instance used to receive a remote signal only when the host already held control, because a run only returns at a host request, an exec or the end of the queue. `forkable_kernel_step` runs one turn and then reports status 6, so the host gets control between any two turns, not only at a request. The queue, the process table and the images stay as they are, so the next step continues the same run.
+
+```sh
+bash temp/fork-signal-live/run_live.sh
+```
+
+```text
+signal live parent 111066 child 46 steps 8
+```
+
+The new program writes a readiness byte and then spends five turns in a suspend loop. The host forwards the byte, steps once, resumes the parent between two steps, takes the remote signal with status 5, delivers it and keeps stepping. The handler runs while the loop is still in progress, so the child reports 46, which is 40 plus four for the empty start and two for the hit inside the loop. The parent reads the answer byte and reaps the child.
+
+## Partial writes and SA_RESTART
+
+A blocking write now completes the whole buffer across turns instead of returning what fits. The request keeps an offset, so a turn that finds room moves the next part of the buffer and parks again when the pipe fills. A nonblocking write still reports what it moved. An interrupted blocking write without `SA_RESTART` reports the bytes it already moved with `EINTR`, and with the flag the next turn continues from the offset instead of copying the head of the buffer a second time.
+
+```sh
+bash temp/fork-restart-offset/run_offset.sh
+```
+
+```text
+offset parent 1112020
+```
+
+The payload is 200 bytes and the pipe holds 128. The reader child takes 64 bytes and sends a signal, which lands while the writer is parked. With `SA_RESTART` the write finishes and returns 200. Without it the write returns the partial count with `EINTR` and a second write moves the rest. Both readers see exactly 200 bytes, so a restart that rewrote from zero would show 328 and fail the run.
+
+## Polling for a remote signal
+
+The step call works but it makes the host drive the second instance turn by turn. A module built with `FORKABLE_HOST_POLL` instead keeps an external reference to a poll hook, which a small JavaScript library provides. The kernel calls it at the head of every turn and treats the answer as a pid in the high bits and a signal number in the low byte. The host only installs the callback on the module instance and queues a signal, then resumes the instance once. The kernel picks the signal up between two of its own turns.
+
+```sh
+bash temp/fork-signal-poll/run_poll.sh
+```
+
+```text
+signal poll parent 111066 child 46
+```
+
+The output matches the step demo, which shows both paths deliver the signal while the suspend loop is running. A build without the macro calls a stub that returns zero, so the other demos pay nothing and need no JavaScript library.
+
+## A helper that forks inside itself
+
+A suspendable callee becomes a child frame on the shadow stack. The push used to be skipped while a fork was pending, which drops the frame in the one case that matters, a helper whose ramp reaches a fork. The caller then resumed with the frame of a callee that had never run, read the default result and returned zero. The push now happens even with a fork pending, because it only changes the shadow stack and the fork copy later in the same turn carries the frame into the new process.
+
+```sh
+bash temp/fork-helper-args/run_helper.sh
+```
+
+```text
+helper parent 2101
+```
+
+The helper takes an int, a pointer to a caller local and a second int, makes a pipe, forks, reads the byte the child writes and reaps it. The parent returns 21 for the helper result times 100 plus the byte count, so a helper whose arguments or frame went missing cannot produce this number.
+
+## A relayed write keeps its offset
+
+A relayed write used to send the whole buffer on every turn and report whatever the host accepted, so a full parent pipe made the next request carry the head of the buffer again. The request keeps its offset now. The turn hands the host the bytes after the offset, the host reports how many it took, and a partial acceptance leaves the request open so the next turn sends only the rest. A host that takes nothing ends the call with the count that did land, which keeps a full pipe from spinning between the two instances.
+
+```sh
+bash temp/fork-relay-offset/run_relay_offset.sh
+```
+
+A run can also end with every live process parked on something only the host can supply. The status is 7 then, so the host does not read the exit code of a process that has not finished. A relayed write that the host refused parks the process and the host reports room with `forkable_kernel_wake_writer`, which takes the pipe token and returns how many processes woke.
+
+```text
+relay offset parent 20200 child 200
+relay offset requests 200,200,72
+```
+
+The requests show the split and the refused one. The first asks for 200 bytes, the host reports that it took none, and the process parks. The run reports status 7, the host gives the reader a turn, wakes the writer with the token and resumes the instance, which asks for the same 200 bytes again. The parent pipe then takes 128 and the last request carries the remaining 72. The reader child counts 200 bytes and the new program exits with 200, so no byte crossed twice.
+
+## Nested callee frames
+
+One resume can create two child frames. The root calls a helper, and the helper calls a second one before its own first suspend, so the helper frame and the second frame appear in the same resume. The kernel pushed only the frame the root was waiting on, and the next turn resumed the helper while its own child had not run, so the helper continued with the default result of a frame that never started.
+
+The turn now looks at the promise of the frame on top before it resumes anything. A child that is set and not done goes on the shadow stack first, and the caller waits one more turn. The done test is what tells a child that has finished from one that has not, because the slot is cleared by the caller when it resumes, not by the child when it ends.
+
+```sh
+bash temp/fork-nested-helper/run_nested.sh
+```
+
+```text
+nested parent 2101
+```
+
+The leaf only suspends, so no fork keeps the caller parked by accident, which is what hid this case in the earlier demos.
+
+The push is not tied to two frames. A chain of four frames puts every pending child on top of the stack before its caller is resumed, and the results travel back one frame at a time.
+
+```sh
+bash temp/fork-nested-chain/run_chain.sh
+```
+
+```text
+chain parent 1501
+```
+
+The chain builds the same way when the middle frames never suspend themselves, because the push repeats on each turn until the deepest frame is on top. The run reaches depth four in one resume and the results still arrive in order.
+
+## A relayed read parks and wakes
+
+`forkable_kernel_read_complete` takes a negative count to mean the host had nothing to hand over. A blocking read parks on that answer, and a nonblocking one returns minus one with `EAGAIN`, which is 6 in the WASI set. The host puts bytes into the pipe and calls `forkable_kernel_wake_reader` with the pipe token, which moves every process parked on a relayed read of that pipe.
+
+```sh
+bash temp/fork-relay-read-wake/run_read_wake.sh
+```
+
+```text
+relay read parked 1
+relay read parent 55 child 55
+```
+
+The demo starts with an empty parent pipe that still has a writer, so the first request comes back as minus one and the run reports status 7. The host then puts the word into the pipe, wakes one reader and resumes the instance, which reads the five bytes and exits 55. The bytes reach the image through the read address the request names, because `read_complete` only saves the image and does not copy anything itself.
+
+## One wake for two writers
+
+`forkable_kernel_wake_writer` walks the process table, so one call with a pipe token moves every process parked on a relayed write of that pipe.
+
+```sh
+bash temp/fork-relay-two-writers/run_two_writers.sh
+```
+
+```text
+relay two parent 40024 child 24 wake 2
+```
+
+Both writers write 200 bytes into the same relayed descriptor. The pipe holds 128, so the first writer fills it and parks on its next request, and the second writer parks on its first request. The host holds the reader back until the run reports that everything waits, then drains once and wakes both. The reader counts 400 bytes and the parent reports 24, which needs both writers to have written their full buffer.
+
+## A partial relayed read keeps asking
+
+A blocking relayed read now fills the whole request. The kernel keeps the count it has and asks the host for the bytes that are still missing on the next turn, and only an end of stream or a host answer of minus one ends the call with what has arrived. The request moves the offset the same way a blocking write does, so the bytes already in the image are not overwritten.
+
+```sh
+bash temp/fork-relay-read-wake/run_read_wake.sh
+```
+
+```text
+relay read parked 1
+relay read again 3
+relay read parent 55 child 55
+```
+
+The host puts two bytes in, wakes the reader, and the turn after the partial answer asks for three. The second part completes the word and the program exits 55, so a kernel that dropped the first part, or one that returned it as a short read, would fail the run.
+
+## A wake inside a run
+
+The poll hook from the signal work calls into JavaScript at every turn, so the host can use it for more than a queued signal. The callback runs while the instance is inside a resume, and a wake it sends there moves a parked process during that run.
+
+```sh
+bash temp/fork-relay-read-midrun/run_midrun.sh
+```
+
+```text
+relay midrun polls 4
+relay midrun parent 55 child 55
+```
+
+The reader parks on an empty relayed descriptor and the parent process in the same instance keeps looping. The host resumes the instance once and nothing else until the run returns. On its third poll the hook puts the word into the pipe and wakes the parked reader, which asks again inside the same run, and the request reaches the host as the return value of that one resume call.
+
+## A nonblocking relayed read
+
+The answer from `forkable_kernel_read_complete` now decides the whole matrix for a relayed descriptor. Minus one on an empty pipe is `EAGAIN` for a nonblocking descriptor and a park for a blocking one. A positive count on a nonblocking descriptor ends the call with that count, so a partial answer is a short read and the request never stays open. A zero count is the end of the stream in both modes, and a blocking read that already has part of the request behind it ends with that part instead of parking.
+
+```sh
+bash temp/fork-relay-read-nonblock/run_nonblock.sh
+```
+
+```text
+relay nonblock parent 15 child 15
+```
+
+The program sets the descriptor nonblocking and reads four times. The empty pipe answers minus one twice, with `EAGAIN` both times, and the two good reads return two and three bytes without a single park. The exit code packs the four outcomes as 8 + 4 + 2 + 1, and the run also fails if the instance ever reports the blocked status.
+
+## One poll answer, two effects
+
+The poll hook used to carry only a signal. Its answer is now one number with the signal number in the low byte, the target pid next, then the wake kind and the pipe token, so a single answer can wake a parked process and deliver a signal in the same turn. An answer with the wake bits clear is the old signal only form.
+
+```sh
+bash temp/fork-poll-combined/run_combined.sh
+```
+
+```text
+poll combined polls 3
+poll combined parent 160 child 160
+```
+
+The reader parks on an empty relayed descriptor and the parent in the same instance loops with a handler installed. The hook answers its second turn with a wake for the reader and a signal for the parent. The handler runs, the reader asks again inside the same run, and the parent returns 160, which needs both effects.
+
+## One answer wakes a reader and a writer
+
+The wake kind in the poll answer is a bitmask now, so one number names readers, writers or both for the same pipe token. A pipe that has a process waiting to read and one waiting to write therefore needs a single answer.
+
+```sh
+bash temp/fork-poll-both-wakes/run_both_wakes.sh
+```
+
+```text
+both wakes parent 24 child 24 polls 15
+```
+
+Both ends of one pipe are relayed into the second instance. The reader parks on the empty pipe, the writer fills it and parks on its next request, and one poll answer with both bits set moves the two of them. The parent returns 24, which needs both children reaped and the reader's three bytes. The host must serve the reader before it drains the pipe, or the head of the pipe is gone when the read request arrives.
+
+## A nonblocking relayed write
+
+A nonblocking relayed write now ends with the count that landed, and a request that moved nothing returns minus one with `EAGAIN`. Only a blocking request stays open after a partial answer or parks after a refusal.
+
+```sh
+bash temp/fork-relay-write-nonblock/run_nbwrite.sh
+```
+
+```text
+relay nbwrite parent 12014 child 14
+relay nbwrite answers 128,0,0
+```
+
+The program sets the descriptor nonblocking and writes 200 bytes three times. The first call fills the parent pipe and returns 128, and the next two find no room and report `EAGAIN`. No request stays open, the process never parks, and the reader in the first instance still sees exactly the 128 bytes that landed.
+
+## Two pipes in one answer
+
+The wake part of the poll answer is now two four bit fields, each a two bit pipe token and two wake bits, so one answer covers two different pipes. A field with its wake bits clear is not used, and an answer that carries only a signal still leaves both fields empty.
+
+```sh
+bash temp/fork-poll-two-pipes/run_two_pipes.sh
+```
+
+```text
+two pipes parent 24 child 24 polls 13
+```
+
+The parent hands one read end of two pipes to the new program, on fd 0 and fd 9. Two readers park on two different tokens and one poll answer names both, so a single answer wakes the pair. The parent returns 24, which needs both readers reaped with the byte they expected.
+
+## A nonblocking read with no data at all
+
+The same run now also covers the other end of the range. A nonblocking relayed read that never sees data returns zero at the end of the stream and still never parks.
+
+```sh
+bash temp/fork-relay-read-nonblock/run_nonblock.sh
+```
+
+```text
+relay nonblock parent 31 child 31
+```
+
+Five reads: an empty pipe twice with `EAGAIN`, two parts of the word, and a last read that has nothing at all. The exit code packs the five outcomes as 16 + 8 + 4 + 2 + 1.
+
+## Three pipes, and a writer next to readers
+
+The answer carries four four bit fields instead of two, so it can name every pipe of an instance. Each field is still a two bit token and two wake bits, and one field may name a writer of one pipe while another names a reader of a different one.
+
+```sh
+bash temp/fork-poll-three-pipes/run_three_pipes.sh
+```
+
+```text
+three pipes parent 33 child 33 polls 26
+```
+
+The new program reads fd 0 and fd 9 from two pipes and writes fd 1 into a third, so three pipes hold a parked process at once. The host refuses every first request, which parks the writer and the two readers, and then answers one turn with a writer field for the first pipe and reader fields for the other two.
+
+A run that ends with every live process parked now asks the host once before it returns, and an answer that moves something lets the run continue inside the same call. Without that the answer could never arrive, because a run with nothing runnable never reaches a turn.
+
+## A wider answer, two signals and eight pipes
+
+The answer is sixty four bits now. The low sixteen bits are a signal number and its target, the next sixteen the same for a second signal, and the top two bytes are a wake mask each, one for readers and one for writers over eight pipes. The pipe count went from four to eight, so a token no longer needs its own field.
+
+```sh
+bash temp/fork-poll-two-signals/run_two_signals.sh
+```
+
+```text
+two signals parent 11 child 11 polls 13
+```
+
+The relayed pipe is the fifth one, so its token is four and the old four bit field could not name it. Two processes wait on a signal each, one in a blocking `waitpid` and one in a blocking read. A single answer carries both signals and the reader mask. The parent returns 11 when its handler ran once and the reader exited 60, which needs the reader handler to have run once as well.
+
+Every existing poll demo moved to the new layout. The JavaScript hook returns a `BigInt` because the answer is an `i64`, and a hook that has nothing to report returns `0n`.
+
+## A shell built from the libc calls alone
+
+`temp/fork-shell/` holds a shell built from `fork`, `execve`, `pipe`, `dup2`, `waitpid`, `poll`, `open`, `lseek`, `unlink` and `close`. No file carries a suspend marker, so the pass finds every suspend point from the libc calls alone.
+
+```sh
+bash temp/fork-shell/run_shell.sh
+```
+
+```text
+PASS the script runner and all fourteen programs lowered from libc calls alone
+exec slots peak 7
+relay waits 5 wakes 5
+fourth instance 15
+fourth park 1
+shell script 1111111111
+PASS the shell built every line with fork, execve, pipe, dup2, waitpid, poll, open, lseek and unlink
+```
+
+The shell instance does one thing, an `execve` of a path the host maps to the second module. The script runner in that module reads eight lines from a table. The first is `/bin/shout | upper | /bin/suffix`, two programs from the path table around one builtin. The second is `hello | /bin/upper | suffix`, one program between two builtins. The third is `flood | /bin/drain`, where the builtin writes 200 bytes into a pipe that holds 128 and the program reads them back. The fourth is `/bin/big x2 | /bin/sink`, two programs that each write 200 bytes in one call into the same pipe, and a third program that reads 400 before the end of the stream. The fifth is `/bin/spawn`, a program that forks and execs `/bin/inner` from inside its own instance, so the nested request runs in a third instance. The inner program writes `7` on the descriptor its parent inherited, which is a relay of this instance's pipe, and the parent program waits and writes `!` on the same descriptor, so two instances produce the two bytes of the word this script reads. The sixth opens a named file, writes two bytes and hands it to `/bin/filenest`, which execs `/bin/fileleaf`; the leaf appends a byte through a host handle, reads the three bytes back, and this instance reads the same three bytes through its own descriptor. The same leaf opens the name this instance created and the name `/bin/filenest` created, then creates a name of its own and removes it. It then execs `/bin/deep`, which runs in a fourth instance with the same two descriptors, so the chain has one more layer than the others. `/bin/filenest` creates its name before it execs the leaf and stays alive on a gate until the check is done, and a second program at the same depth, `/bin/probe`, opens the name this instance created and fails on the middle program name, while the leaf one level down finds it. The seventh forks seven `/bin/hold` stages so the process table fills, and the eighth is `hello > captured ; upper < captured > uppercased`, two builtins on named files.
+
+The fourth instance exists to test a name that changes in the middle of the chain. `/bin/filenest` opens `shift`, writes two bytes and removes the name, then creates `shifted` with two other bytes, and the descriptor it kept open crosses the two execs as a host handle under descriptor 11. `/bin/deep` reads that descriptor and sees the bytes written before the rename, fails to open `shift`, opens `shifted` two layers up, opens the script name three layers up and the middle name two layers up, and creates a name of its own. It then appends a byte to descriptor 10, which is the file this instance opened, so the script reads four bytes through its own descriptor and the last one proves that a write through a host handle two execs away reached the slot. The deep program reports its mask in two writes on the descriptor chain, the first a single byte and the second a block larger than one pipe, and returns the mask as an exit code. The layer above reads that code through its own wait, so `fourth instance 15` is the code the fourth program returned and not a value the host guessed. Descriptor 12 is a spare pipe the script fills before the fork and never touches again. A child of the deep program writes one block into it, the block meets a full pipe, and the process parks on the relay wait queue. The script reads the report first and drains the spare pipe afterwards, so the wake reaches the writer two execs away. `fourth park 1` is the park count of the deep instance, so the parked writer path is measured and not assumed.
+
+Every stage is forked before the parent waits. The kernel keeps eight exec slots and reports the largest number that were used at the same time, but the process table holds eight entries counting the script, so seven stages can be out and the eighth fork reports minus one. The host keeps one session per instance, walks them in turn and starts every used slot that has no session yet, because a resume that moved bytes can also make the parent take another exec. When a program asks for bytes its input pipe does not have yet, the host runs the parent instance, which is what lets the builtin stage and the program after it overlap on the third line.
+
+A descriptor that crosses an exec keeps its meaning without the two instances sharing memory. The host allocates the token it hands to the kernel, so a nested descriptor names an endpoint the host already recorded, and a named file slot becomes a handle the owner instance resolves. A read or a write on that handle is one host call against the file table of the instance that opened the file, so the leaf and the script read the same bytes. A name does not travel as a handle, because the nested program does not know the name before it runs. `open` and `unlink` park the frame like a read, and the host resolves the name against the caller's own table and then the tables of its ancestors, nearest first, and stops at the first one that has it. A name nobody has and the flags allow creating goes into the caller's own table, so it belongs to that program and to the programs it starts and to nothing else. That is why the middle program name is visible to the leaf and not to the other program at the same depth, and why the name the leaf creates is visible to no program above it.
+
+The relayed writes of the fourth line are the queue. A program that asks the host to append more bytes than the pipe holds gets back the count that fitted, and the rest of the request stays open. When a later turn finds no room at all, the process parks at the tail of a small queue and the host returns to the round loop. The instance that owns the pipe is run from the host, the pipe space is measured, and `forkable_kernel_wake_writer` moves the oldest waiter for that token back to the run queue. The two writers of the fourth line therefore park and wake in turn, and the line only reads 400 when both were served.
+
+The read side uses the same queue, and the wake comes from the instance that owns the pipe instead of from a host measurement. A relayed read that finds the pipe empty and a writer still alive parks at the tail of the queue, and the host registers a waiter against the endpoint and tells the owner to record the token when the pipe turns readable. The owner kernel keeps one bit per pipe for that registration and writes the token into a small outbox when a write lands, when the last writer closes, or when a host write fills the pipe. The host drains the outbox after every turn of the owner, hands the rows back with `forkable_kernel_wake_reader` and stops calling the owner when a waiter is gone. The host no longer reads the byte count or the writer count of a pipe it does not own, so the wake is caused by the write that made the pipe readable and not by a poll that happened to run after it. The fourth line needs both halves of the queue, because `/bin/sink` waits for the writers and then waits again for the end of the stream, and the count line reads `relay waits 5 wakes 5` from those four parks and the fifth park of the spare pipe in the fourth instance. The queue hands the row to one waiter per wake, so two waiters on the same token are served in the order they arrived.
+
+The file probe seeks to the end, writes one byte, seeks back and reads three, then unlinks the name while that descriptor is still open. It fills the table with two more names and checks that a new open finds no slot until the last descriptor closes. The bytes are read back through the open descriptor, and only after the close does the new open succeed. The packed return value is 1111111111, one digit for the nested name work, the relay write queue, the nested file line with the fourth instance below it, the process table limit, the nested exec, the overlapping line, the poll, the first line, the second line and the rest. The nested file digit needs the three report bytes, the leaf mask, the deep chain mask and the first byte of the block the deep program writes, and the fourth instance line is the exit code that the two execs above it passed up.
+
+Three faults held earlier versions at zero.
+
+The kernel reaped a child for a parent that had not asked about it. `wake_waiting_parent` ran on every child exit, and a parent parked on a read of the result pipe passed its state check, so the writer's exit cleared a wait the parent never made and wrote the writer pid into the wait result. The parent then reached `waitpid(writer, ...)`, found no zombie left, blocked on a child that was already gone, and the run ended with a status that says every process waits. The wake reaps only when the parked process is inside a wait request now, so an exit with no matching wait stays in the table as a zombie, the way the real call leaves it.
+
+The forked stage fell through into the next script line. The child branch returned from `run_pipeline`, the copied frame returned to the script runner, and that copy then ran the sequence line and forked a second generation. A stage returns from the top of the program now, which is what a child that finished its command does, and it never reaches the next line.
+
+The kernel queue dropped pushes. It is a plain array with a head and a tail, and the only reset happened when a run drained it completely. A run that always left one process runnable walked the tail to the end of the array, so after 64 turns every push was dropped while the queue held a single entry. Two processes stayed runnable and were never scheduled again, and the run returned the default exit code of a root frame that had not finished. The live entries move to the front when the tail reaches the end now, and a push is only lost when all 64 slots hold a waiting process, which the eight process table cannot produce.
+
+The call shape itself was never the problem. `temp/fork-callee-chain/` isolates it, where a plain C function calls a plain C function that forks and waits, and the root ramp has no suspend before the call.
+
+```sh
+bash temp/fork-callee-chain/run_chain.sh
+```
+
+```text
+PASS the chain lowered from the libc calls alone
+chain parent 71
+PASS the value travelled back through both plain C callers
+```
+
+The value crosses both callers, so a child frame under a caller that never parked for it is handled. The earlier note that blamed the shape of the script runner was wrong.
 
 ## What the toy covers
 
@@ -729,6 +1179,47 @@ Reproduced without changing Emscripten.
 - The libc `fork` and `execve` entry points, lowered at the call site, with the explicit markers kept as the low level interface.
 - Pipes with blocking reads and writes, partial writes, end of stream, and descriptor inheritance across fork and exec, including the write relay into the second instance.
 - `poll`, `select` and `O_NONBLOCK` over the descriptor table, a two process pipeline waited on from one parent, and a read on an inherited descriptor inside the second instance.
+- A forked child that returns the result of a suspendable helper, including a helper that parks on a descriptor request before it returns.
+- `pipe2` with `O_NONBLOCK`, and the SIGPIPE default action and ignored form on a broken pipe.
+- `kill`, `raise` and `signal` for four numbers, with the default action, the ignored form and a handler that the kernel calls in the target image, and an interrupted `waitpid` in the parent.
+- `O_CLOEXEC` through `pipe2` and `FD_CLOEXEC` through `fcntl`, with the flagged descriptors closed and dropped from the export at an exec.
+- `EINTR` on an interrupted read and an interrupted `waitpid`, with the errno value carried in the saved image.
+- `sigaction` with a handler mask, `sigprocmask` block, unblock and set, and a masked signal that waits for the unblock.
+- A signal sent to a process that exec'd into the second instance, carried by the host and delivered against the other module's pid table.
+- `SA_RESTART` on an interrupted read, next to the same read failing with `EINTR` when the flag is off.
+- `sigsuspend` on a pending masked signal, with the mask from before the call restored afterwards.
+- A turn by turn step call, so a remote signal reaches the second instance while its own loop is still running.
+- A blocking write that completes across turns with an offset, a partial count with `EINTR` when a signal interrupts it, and a restarted write that keeps its offset.
+- A host poll hook that the second instance calls at every turn, so a queued remote signal arrives without the host stepping it.
+- A four frame chain, where every frame is parked on the one below it when it appears.
+- A park and wake path for a relayed write the host refuses, with a run status that says every process is waiting.
+- A park and wake path for a relayed read, with a negative count from the host and a token wake.
+- One wake call that moves two writers parked on the same relayed pipe.
+- A partial relayed read that stays open and asks for the missing bytes.
+- A wake sent from the poll hook, so a parked reader continues inside the run that woke it.
+- A nonblocking relayed read that returns `EAGAIN` and a short count without parking.
+- One poll answer that carries a wake and a signal together.
+- One poll answer that wakes a parked reader and a parked writer of the same pipe.
+- A nonblocking relayed write that reports a short count and `EAGAIN` without parking.
+- One poll answer that names two different pipes, so readers of both wake together.
+- A nonblocking relayed read that has no data at all and reports the end of the stream.
+- One poll answer that names three pipes, a writer of one and readers of two others.
+- A blocked run that asks the host once before it returns, so a wake it already sent continues the run.
+- One answer that carries two signals and a wake of the fifth pipe, so it reaches three processes. The token would not fit the two bit field of the earlier layout, so the demo is a direct test of the wider mask.
+- A suspendable helper with arguments that forks inside its own body, so the child frame is on the shadow stack before the fork copy.
+- A relayed write that keeps its offset, so a parent pipe that takes part of the buffer never receives the head of it twice.
+- Two plain C callers above a fork, with no suspend in the root ramp before the call, so the value crosses both frames.
+- A shell split over two modules, where the first instance only runs `execve` and the second runs `hello | upper | suffix` and `hello ; upper`, all from `fork`, `pipe`, `dup2`, `poll` and `waitpid` with no marker in either file, and every stage a builtin the forked child runs in place.
+- The same shell with stages looked up in a path table. Three stages are programs in their own instances and three are builtins, the host answers an exec from the script runner and from a stage inside it, and the redirected line moves a builtin output to a named file and reads it back.
+- A program stage that overlaps the builtin stage before it. The builtin writes 200 bytes into a pipe that holds 128, the program reads and writes them back, and the host runs the parent instance whenever the program asks for a pipe the parent can fill. Neither stage can finish alone, so the line only completes when the two make progress in turn.
+- Seven program stages out at once, capped by the process table. The shell forks seven `/bin/hold` stages on one empty input pipe before any of them answers, and each holds its slot while it waits. The eighth fork finds no process entry and reports minus one with `EAGAIN`. The kernel reports a peak of seven, and the parent writes one byte per stage to release them.
+- A nested exec, where a program starts a program, with the pipe kept across both levels. `/bin/spawn` forks and execs `/bin/inner` from inside its own instance, so the request takes a slot in the second instance and the host starts a third one. The kernel exports the relay descriptor as well, the host gives the new instance its own token and records the endpoint the token stands for, and the inner program writes `7` straight into the pipe the first program instance holds. The parent program waits, writes `!` on the same descriptor and the script reads both bytes in order.
+- A named file reached from two levels down. The script opens `nested`, writes `AB` and execs `/bin/filenest`, which execs `/bin/fileleaf`. The leaf gets the descriptor as a host handle, seeks from the end with the size the slot carried, appends `C`, reads the three bytes back and reports on the inherited relay. The script then reads `ABC` through its own descriptor, so both the write and the read reached the slot that belongs to the first instance.
+- A name opened through the chain of ancestors. The leaf opens `named`, which the script created and filled with `xy`, and `middle`, which the middle program created one level up, and reads both. It creates `leafonly` in its own table, writes and reads a byte through it, then removes it with `unlink` and fails to open it again. The script still reads `xy` through its own descriptor after the line, and a program at the middle depth cannot open `middle`.
+- A relayed write queue with two waiters. `/bin/big` writes 200 bytes in one call twice into the same pipe, and `/bin/sink` reads 400 before the end of the stream. Both writers find the pipe full, park on the relay queue, and the host wakes them once the reader has measured room. The reader parks the same way on the empty pipe and on the end of the stream, and a fifth park comes from the fourth instance, which writes into a prefilled spare pipe through two execs, so the demo prints `relay waits 5 wakes 5` and both directions of the queue ran on a descriptor that crossed the chain.
+- A private name per program. `/bin/filenest` creates `middle`, which lands in its own table because no ancestor has it. The leaf one level down opens it, because the lookup walks the ancestors of the leaf. `/bin/probe`, which the script starts at the same depth as `/bin/filenest`, cannot open it, because a sibling is not an ancestor and the probe's answer byte says so. The name the leaf creates, `leafonly`, is in the leaf's table and no program above it can open it, and the leaf itself can remove it with `unlink`.
+- Two program stages out at once. The session host starts every used slot that has no session, and the shell line with two programs starts both before either one answers.
+- `lseek` and `unlink` on the same named files. The probe seeks to the end, writes one byte, seeks back and reads three, then unlinks the name while the descriptor is open. It fills the table so a new name cannot take the freed slot, reads the same bytes back through the open descriptor, and gets a slot only after the close.
 
 Not reproduced.
 
@@ -737,7 +1228,9 @@ Not reproduced.
 - A fork under `forkable_drive_frame`. The driver path has no kernel to copy the image.
 - A fork requested from a frame that is parked under a JSPI suspension. JSPI unwinds the instance stack, so the two mechanisms take turns instead of overlapping.
 - Another kernel turn while a JSPI park inside a resume is still pending. The turn holds the whole instance until the park returns.
-- Signals, `waitpid` on a stopped child and process groups. Only the blocking and `WNOHANG` forms above are implemented.
+- `SA_SIGINFO`, `sigpending`, `sigwait`, `sigwaitinfo` and `pthread_sigmask`. A restart reissues the request but does not hide a partial transfer, because a parked request has moved no bytes yet.
+- `SIGCHLD`, job control and process groups. Only four signal numbers are modelled, and a stopped or continued child is not modelled.
+- More than one remote signal in flight between two host calls.
 - Input delivery while two processes both wait. The clicks are queued by the host and consumed one per process, so a process cannot tell a late click from an early one.
 - Frame relocation descriptors and running a process at a nonzero delta.
 - Per process libc state beyond the copied span and arena cap. A large allocation, a file descriptor table or a thread local outside the span still crosses the fork.
@@ -745,15 +1238,15 @@ Not reproduced.
 - Shapes outside the toy subset, such as return types other than i32, invokes and exception handling.
 - Loading a program that is not linked into the module on the image swap path. The second instance path loads another module and takes a path, but the host table is not a filesystem, so there is no symbol table and no dynamic linking.
 - An argument vector, an environment and a truncated heap on exec. The entry takes one integer and the break is left where it was.
-- A real filesystem behind the path. The host table maps a path string to a module, with no open, stat or read access.
+- A real filesystem behind `open`. The name table lives in the instance and holds four 128 byte files, so there is no directory, no permission check and nothing that survives the instance. An `unlink` drops the name at once and keeps the bytes and the slot alive while any descriptor is open on it, so a read through an open descriptor survives the unlink.
 - A `PATH` search, a shebang line and an interpreter. The path is matched exactly against the host table.
 - Inheriting the parent environment automatically. The demo passes a hand written vector through the call.
 - A start block larger than the kernel caps, which are 128 bytes of path, 1024 bytes of strings, 8 arguments and 8 environment entries.
-- Two processes exec'ing at the same time. The kernel keeps one exec slot, so a second request waits for the first to complete.
+- More than four execs out at once. The kernel keeps four slots and refuses the fifth request with exit minus one.
 - Passing file descriptors, signals or shared memory between the two instances. The kernel state carries the strings and the exit code only.
 - A call to `fork` or `execve` through a function pointer. Only direct call sites are rewritten, so a table that holds the libc entry points still reaches the stub.
 - `vfork`, `posix_spawn`, `pthread_atfork` handlers and `atexit` ordering across the two instances.
-- `pipe2` flags, `F_DUPFD`, `SIGPIPE` and a real timeout. The table answers `pipe`, `dup2`, `close`, `read`, `write`, `poll`, `select` and the two `fcntl` commands above.
+- `F_DUPFD`, `O_CLOEXEC` on `open`, a real timeout, and a signal sent to a process in the second instance.
 - A relayed read that has to wait for a writer in the other instance, and a relayed write larger than the free space in the pipe. The host reports minus one instead of blocking.
 
 ## Failure points
@@ -765,7 +1258,7 @@ Not reproduced.
 - JSPI cannot duplicate a suspended stack. The engine API is one-shot by design. A fork built on JSPI alone either re-executes the child or copies memory without a live continuation.
 - Copying a continuation requires every pointer in the frame to be relocatable or the copy to happen at zero delta. HardwareJS has descriptors for the stronger case but production fork currently relies on zero delta.
 - Per-fiber thread locals and runtime contexts must be copied with the continuation. Sharing wasm globals or JS tables between parent and child silently couples the two processes.
-- The fork primitive copies the libc static span and the arena up to the current break, but not a larger or later allocation. The arena cap is 16 KiB.
+- The fork primitive copies the libc static span and the arena up to the current break, but not a larger or later allocation. The arena cap is 1 MiB and a fork past it is refused with `ENOMEM`.
 - The libc span starts at the lowest mutable program global. A program whose first mutable global sits in the `.bss` output section would leave libc data below the copy.
 - `wasm-ld` fails on any transformed module that calls libc with `undefined symbol: strlen`. The final link has to go through `emcc`, which brings libc in as bitcode after the pass has run.
 - The driver path of `forkable_drive_frame` recurses once per tree level, so a deep tree costs wasm stack there. Only the kernel path has a shadow stack.
@@ -775,17 +1268,84 @@ Not reproduced.
 - A descriptor table created in the root ramp is cleared by the process table reset in `forkable_kernel_run`. The first pipe demo returned zero for that reason, and the run now preserves process zero's table across the reset.
 - A frame was resumed while its descriptor request was still pending, so the call read the previous result. A blocked read on an empty pipe came back as zero and the pipeline filter treated it as the end of the stream. The turn now resumes a frame only when no request is pending, which costs one extra turn per completion.
 - Bytes written into the caller image while a request was handled were lost, because the image was saved before the request ran. The read path, the poll `revents` write, the select bit clearing and the relayed read completion now save the image after they write.
-- A forked child that returns the result of a suspendable helper function exits zero without running the helper body. The demo inlines the child code into the forking function, and the helper call after a fork is still open.
+- A forked child that returns the result of a suspendable helper exited zero without running the helper body. The child frame is created during the caller resume, sometimes together with a descriptor request from the callee, and the push used to happen after the descriptor checks. The kernel now pushes a new child frame directly after the resume.
+- A write into a pipe with no reader succeeded while the buffer had room, so the default SIGPIPE action never ran. The reader count is now checked before the free space.
+- Emscripten defines `SIG_IGN` as `(void (*)(int))-2`, so a kernel that compared the handler against 1 treated the ignored form as the default and called it as a function, which aborted with a table index out of bounds. The kernel compares against -2 now.
+- A handler is called by the kernel as a plain function during a turn, so it must not suspend. A handler that calls `read` or `write` is turned into a coroutine by the pass, and the kernel would reach its driver instead of its body. The demo handlers only touch a counter.
+- Signal delivery happens at a turn boundary, not at the instruction the frame is parked on, so the handler sees the request state rather than a real trap frame. A handler cannot change the return value of the interrupted call, the kernel always reports minus one.
+- A pending bit is cleared by the fork, so a signal that arrives between the copy of the handler table and the first turn of the child is lost. The table itself lives in the process entry, so an installed handler survives the fork and the parent keeps its own copy.
+- Emscripten reports WASI errno numbers. `EINTR` is 27 and `EPIPE` is 64, not the Linux 4 and 32, so the first EINTR build reported the old exit code. The constants now follow `wasi/api.h`.
+- A `sigset_t` numbers its bits from one, while the kernel pending mask numbers them from zero. The first mask build read bit 9 for SIGUSR1 and wrote bit 10, so the block never applied and the signal was delivered before the first read. The set is shifted by one in both directions now.
+- The turn delivery check has to look at the deliverable bits only. A pending signal that stays blocked would otherwise requeue the process on every turn without ever resuming its frame.
+- A weak reference to a JavaScript library function is not enough to keep it. The linker dropped the library member and the module never called the hook, even with a forced undefined symbol on the command line. The kernel now compiles two ways, a zero stub by default and an external call under `FORKABLE_HOST_POLL`, and the module that needs the hook links the library against a real reference.
+- The first restart demo sent the signal before the parent reached its read, because the queue runs the forked child first. Both cases looked the same and the run reported 10111 instead of 11111. One suspend marker at the top of each child branch lets the parent park first.
+- A suspendable helper called from a coroutine is created as a child frame, but the push was guarded by the pending fork check. A helper that forked during its own ramp lost its frame, the caller resumed with the default result and the run printed zero. The push is outside that check now.
+- A relayed write re-sent the whole buffer on every turn. A parent pipe that took 128 bytes of a 200 byte request made the next request start at the head again, and the reader would have seen those bytes twice. The request keeps an offset and the host gets only the bytes after it.
+- Two child frames created during one resume used to lose the inner one. The kernel pushed the frame the root waited on, then resumed it before its own child ran, and the helper returned the default result. The turn now pushes a pending child that is not done before it resumes the frame on top.
+- A relayed write that the host took nothing of ended with a zero length write, which a blocking descriptor never returns. The process parks now and the host wakes it with a pipe token, and a run whose processes are all waiting reports a status of its own instead of an exit code.
+- A relayed read used to end with whatever the host answered, so an empty pipe read as the end of the stream. The host answers minus one now, which parks a blocking read and gives a nonblocking one `EAGAIN`.
+- The first two writer run never parked a writer, because the host drained the pipe between two forwards and every request found room. Holding the reader back until the run reports status 7 makes both writers meet a full pipe, and then one wake moves both.
+- A partial relayed read lost the bytes the host had already written, because the request stayed open and nothing saved the image before the next load. The keep open path saves the image now.
+- The read address of a relayed read points at the buffer plus the offset, so a host that copies into it lands the second part after the first. The first version copied into the start of the buffer again and the program read the wrong word.
+- A child frame created by a callee while its caller is already parked deeper in the tree was outside the earlier round. The four frame chain covers it, and the push needed no new code because it looks at the frame on top, not at its depth.
 - The browser check runs headless Chromium with the software renderer. It proves the canvas content, not a visible desktop session, and the demo has no controls to exercise.
+- A child exit used to reach a parent parked on a descriptor request, reap the child into a wait the parent never made and wake the process out of its read. The parent then blocked on a wait whose child was already gone and the run ended with every process waiting. The wake now reaps only when the parked process is inside a wait request, and an exit with no matching wait stays a zombie.
+- A forked child that runs a stage of a script used to fall through into the next line, because returning from the stage function returned to the copied top level frame. A stage returns from the top of the program now. This is a property of the program, not of the pass, and a real child would have called `_exit`, which the kernel does not model.
+- The ready queue only reset when a run drained it, so a long run that always kept one process runnable dropped every push after the tail reached the last slot. Two processes stayed runnable and the run returned the default exit code. The live entries move to the front on the next push now. The demos before the three stage pipeline were short enough or blocked often enough to never reach the end of the array.
+- A program whose first call is `read` or `write` lost that request. The root ramp runs before `forkable_kernel_run`, the request sits in the shared process table, and the reset at the start of the call cleared it. The frame then resumed and read the default result. A descriptor table created in the ramp was already kept across the reset, and the pending request is kept the same way now.
+- A stage that reads from a builtin stage used to wait for that builtin to finish, because the whole instance was parked for the exec. The host now resumes the parent instance when a program asks for a pipe the parent holds, so the builtin runs while the program waits and the two stages overlap.
+- A second exec while the first was still out overwrote the slot the host was using, because the host can run the parent during an exec. The kernel refused the second request for a while. It now keeps eight slots, so a line with several program stages keeps them all out, and the process table refuses the eighth fork before the slot table can fill.
+- `lseek` takes a 64 bit offset in Emscripten, while the kernel function first took a 32 bit one. The pass replaced the call without changing its type, `getOrInsertFunction` produced an invalid bitcast, and the module trapped in `.Lforkable_kernel_lseek_bitcast_invalid` at the first resume. The kernel signature and its return value are 64 bit now, which matches the libc declaration.
+- A file write at an offset past the end left the gap uninitialised. The write zeroes the gap before it copies, so a seek forward and a write read back as zeros, the way a sparse file does.
+- A stage inherits every pipe end the runner holds at the fork, not only the two descriptors it redirects. The extra ends keep their pipes open until the stage exits. The demo still reads whole byte counts and polls hangup on the first pipe after the writer process is gone, but a stage that held a surplus write end would hide the end of the stream from the stage after it.
+- A program that a program starts can open and unlink a name, and a name now lives in the table of the program that created it. A name created by a program is visible to the programs it starts and to nothing else, so two programs at the same depth do not see each other's names. The lookup stops at the nearest ancestor that has the name, so a program cannot overrule a name that an ancestor already owns by creating a second one with the same spelling.
+- `open` and `unlink` had to become suspend points. They used to be a plain kernel call, which works while the table is local. Once a name can live in another instance, the call has to park the frame and wait for the host, so both are lowered with a request and a result like a read. Every function that opens a file is a coroutine now, which the pass finds from the call alone.
+- The first version of the private name line used descriptor six for the file and let the line allocate its pipes below that number. The gate read end landed on six as well, so `dup2(gate, 0)` copied the file slot instead of the gate, the middle program read the file to its end and returned early, and the script then wrote into a gate with no reader and died of `SIGPIPE`, which the shell reported as 141. The leaf reads descriptor ten now, above every pipe the line can allocate.
+- The host first treated a parked relayed write as a request that had not been answered, because the run status of the last turn was still the write request. It sent the same bytes again on the next round, so the write never went through the wait queue and the demo printed `relay waits 5 wakes 0`. The host now resumes the instance after it parks the request, which turns the run into a blocked status, and the next round goes through the queue.
+
+- The fourth instance failed in the previous round with two symptoms. A program that started another program reported an exit code of zero, and a second write from the fourth layer through a relayed descriptor or a file handle never reached the owner. Both were measured again with the layer rebuilt on this head, in both shapes, a leaf that execs the deep program in place and a leaf that forks it and waits. Neither symptom reproduced in either shape. The deep program returns 15, its own session records 15, the leaf session records 15, the middle session records 15 and the script reads the same mask from the pipe, so the completion path takes the value of the process behind the exec slot. The write through the file handle two execs up lands in the script slot as well, because the script reads four bytes where the third instance appended three. The endpoint table kept every handle the fourth layer asked for, and the parked writer candidate is measured in the next entry.
+- The spare pipe is the test for a relayed write that parks on a full pipe two execs above the writer. The first version gave the leaf a pipe it only inherited, and the deep program wrote a block and then a second block. The run printed `fourth instance 15` and `shell script 1111111111` but `fourth park 0`, because the host resumes the instance that owns the pipe after every relayed write it accepts, so the script drained the first block before the second request reached the host. Prefilling the pipe made the first write park, but the same ordering let the script drain after the report and before the host saw the request, so the park still did not happen. The deep program now forks a child that writes the block, and the child writes one byte to a gate pipe before that write. The parent reads the gate, so the child reaches the write request while the script is still waiting for the report, and the write meets a full pipe every time. The run prints `relay waits 5 wakes 5` and `fourth park 1`.
+- The first spare pipe version closed the file descriptor by accident. The script opened the pipe last, so its read end took number 10, the same number the child moved the file descriptor onto. The child closed the read end after the `dup2` and closed the file handle with it, the leaf reported mask 1 instead of 3 and returned before it reached the fourth instance, and the run printed `fourth instance null` and a score of 101111111 with no error line. The spare write end moves to 12 and the pipe ends close before the file descriptor takes 10 now.
+- A remote file descriptor learns the file size once, when the slot is exported, and only its own writes move that number. A `SEEK_END` in the nested program is wrong if the owner writes to the same slot while the nested program runs. Both sides of the demo write in turn, so the size is right when it matters.
+- A fork that found the process table full used to leave the earlier result in place, so the caller saw a child that already existed and later waited on a pid that was gone. The call reports minus one with `EAGAIN` now and the caller is queued to continue, which is what lets the shell line count the refusal.
+- The host has to resume the instance that owns a pipe after it fills it, because a local reader is only queued by the wake and nothing else runs that instance. Without the extra resume the script blocked on its own result pipe while every program on the other side waited for it.
+- A relayed write of 200 bytes made the host copy the whole request into the 128 byte staging buffer, so 72 bytes past the buffer were overwritten and the parent returned 0 instead of 12014. The kernel now reports at most the staging size, so the host copies what fits and a blocking request asks for the rest on the next turn. This was also why `fork-relay-write-nonblock`, `fork-relay-two-writers` and `fork-poll-both-wakes` failed once in a full run and passed alone, since the overflow wrote into the shared statics that happen to follow the buffer.
+
+- The heap bound is 1 MiB now. The arena table held one stride per process slot and the copy stopped at `FORKABLE_ARENA_MAX`, which was 16384, so a child lost every byte above it. `temp/fork-heap/run_heap.sh` measures three sizes in one run. A 32 KiB block at offset 8 from `__heap_base` and a 768 KiB block at 32784 cross the fork whole and the child reports 255 for both, where the same 32 KiB block reported 63 at the old cap. A third block of 512 KiB at 819224 raises the break to 1345712 bytes, past the 1048576 stride, and that fork returns minus one with errno 48, which is WASI `ENOMEM`. The probe prints `heap result small 255`, `heap result wide 255`, `heap third fork -1 errno 48` and `heap arena peak 1345712 limit 1048576 refused 1`, and it passes.
+- The arena table had no entry for the pristine slot while the static and private tables have one. `save_libc_state(FORKABLE_PRISTINE_SLOT)` wrote `forkable_arena_saved[8]` over the size array and four bytes past it. At the old cap the pristine arena was empty, so the overflow carried no heap bytes and the regression stayed green. The same write at the new stride would have put 1 MiB past the table, so the arena table holds `FORKABLE_MAX_PROCESSES + 1` entries now.
+- A refused fork reported the right errno inside the kernel and the caller read zero. The image is saved before the request is handled and every resume loads it back, so the errno write was overwritten. The arena refusal and the process table full path save the image after the write now, and the probe reads 48 from the caller.
+- The pass source was written against LLVM 23 and the current emsdk ships clang 24.0.0git. Three changes were needed in each plugin. `PassInfoMixin` moved to `llvm::detail`, with `RequiredPassInfoMixin` as the namespace level name. `PassBuilder` takes an `LLVMContext&` as its first argument. `llvm/IR/PassManager.h` is no longer pulled in by `PassBuilder.h`. The host `opt` is built from the commit the emsdk pins, so the plugin, the bitcode writer and the loader share one version.
+- The coroutine frame grew by one word in LLVM 24. `temp/coro-toy/frame_copy.c` wrote the clone's spilled local at offset 24 under LLVM 23 and the clone returned the parent value. This build keeps the index at 24 and the spilled local at 28, and the toy reads 63300 after the offset moved. The kernel reaches the promise through the pass helpers and the region tables, so the fork demos do not depend on the layout.
+- The browser check did not run this round. `temp/fork-browser/run_browser.sh` needs `build/artifacts/fork-hello/fork-hello.js`, and the demo needs `scripts/fetch-third-party.sh`, which stops without bison. The script reports the missing file and exits, so the other 49 scripts are the measured set here.
+
+## Remaining gap to HardwareJS
+
+The comparison uses the captured pages in `docs/research/sources/` and the code in this tree. Each entry gives the state here, the contract the HardwareJS pages describe, and a priority for the work on em-x11. Priority one items bound every real X11 program, priority two items decide which libc paths work, and the rest can wait until a demo needs them.
+
+- Heap across fork, priority one, bounded but not private. The kernel copies the libc static span and the arena from `__heap_base` to the break, one stride of 1 MiB per process, and a fork whose break is past the stride reports `ENOMEM` instead of starting a child. `temp/fork-heap/` measures a 32 KiB and a 768 KiB block crossing whole and a 1345712 byte break being refused. Three things are still open. The copy walks the whole break at every switch, so a large heap costs time on every turn. The stride costs 9 MiB of data segment in every module that carries the kernel. The 1 MiB size is a guess, because no libX11 client has been built here to measure its break at the first fork. The HardwareJS fork copies the whole user memory of the address space, so the target is a per process memory with page ownership rather than one capped copy.
+- exec loads a new image, priority one. This tree execs through a host path table of fourteen modules and an exec slot, with a 128 byte path, 1024 bytes of strings, 8 arguments and 8 environment entries. The HardwareJS `binfmt_wasm` path validates a wasm32 executable, maps the image, the stack and the argument and environment blocks, and keeps loader records for `dlopen` with a versioned `hwjs.abi` manifest. A shell, Python and Tk need to start programs and load objects from a filesystem, so this is the second bound on real programs.
+- Address space and relocation, priority one. This tree runs every program at one base in one memory and copies the image at zero delta. HardwareJS keeps one user memory per address space, and its fork ABI carries relocation descriptors for a nonzero delta even though production fork still uses zero delta. Two programs at different bases and a memory that grows per process need that ABI.
+- Process and resource limits, priority two. The kernel keeps 8 process entries, 8 exec slots, 4 file slots, pipes of 128 bytes, 4 signal numbers and 8 arguments. HardwareJS is bounded by Linux structures instead, with 129 CPUs and no fixed pipe size. Tk event loops and Python subprocesses will reach the process table limit first.
+- Wait, process groups and `SIGCHLD`, priority two. This tree has `wait` and `waitpid` with a blocked parent, `WNOHANG` and slot reuse, and no process groups, sessions, stopped or continued children, `waitid`, or automatic `SIGCHLD`. HardwareJS leaves all of it to the Linux process and signal code. A shell needs the job control half.
+- Filesystem semantics, priority two. A name lives in an instance table of four files of 128 bytes, with no directory, permission, timestamp or persistence, and the path is matched exactly against the host table. HardwareJS serves a normal virtio-fs mount through FUSE, so Linux sees inodes, names, modes, ownership and byte ranges. X11 config files, Tk scripts, fonts and Python imports all need more than the table.
+- Signals, priority two. Four numbers are modelled, delivery happens at a turn boundary, and there is no `siginfo`, no `rt_sigreturn` frame, no `sigwait`, `sigpending` or `SA_SIGINFO`. HardwareJS routes Linux signal decisions over a signal ring and builds a real userspace frame on the owning Worker. Python handlers and `SIGWINCH` need that shape.
+- Threads and shared memory, priority three. There is no `clone`, futex or user memory shared between processes, and every process has its own copied image. HardwareJS runs threads that share the user memory of an address space on a CPU pool. pthread based libraries and the Python runtime will need it.
+- Preemption and machine control, priority three. A turn ends at a libc call, so a long computation cannot be preempted, and there is no safepoint, pause, resume or dispose. HardwareJS drives bounded slices, checks a pause word once per slice, and keeps a watchdog as a machine lifetime cap. A busy X client would hold the page without this.
+- JSPI coexistence, priority four. One function uses either a copied frame or the engine stack, a fork under a JSPI park is refused, and more than one JSPI runtime in one instance is a recorded discussion rather than a measured demo. HardwareJS has one continuation representation for park, resume, reify, fork and safepoint. The event loop line needs the two mechanisms to take turns at the instance level.
+- ABI and provenance, priority four. Nothing binds a plugin build to a source revision, and there is no side module manifest or refusal path for a stale plugin. HardwareJS stamps the plugin with the checkout revision and refuses a stale, dirty or mismatched build. This matters for reproducible builds more than for runtime semantics.
+
+The next action in this order is the break of a real client. The heap now has a stride, a refusal path and a probe that measures all three cases, so the open number is what libX11 and Tk hold when they first fork. Building a client needs `scripts/fetch-third-party.sh`, which needs bison, and this sandbox does not have it. The second priority one item is the exec image, because a shell, Python and Tk all start programs from a filesystem.
 
 ## Next steps
 
+- Measure the break of a real client at its first fork. The stride is 1 MiB and `temp/fork-heap/` shows 32 KiB and 768 KiB crossing whole and a 1.35 MiB break being refused, so the number that decides whether the stride is enough is the heap of an X11 client at `XOpenDisplay`. That needs the third party tree, and `fetch-third-party.sh` needs bison.
 - Run the remaining Layer 1 demos through the same headless check, so a fork regression in `libX11.a` fails a script instead of a screenshot review.
 - Move the fork client under an Xt translation that starts a grab, so a parked process holds the pointer across the fork.
-- Exercise a real program that calls `fork` and `execve`, such as a small shell, to see which libc process paths still assume a single address space.
-- Give the relay a small queue and a way to wake the second instance, so a relayed read can wait for a writer and a relayed write can exceed the free space.
-- Add a clock behind the poll and select timeout, and connect `open`, `lseek` and `unlink` to the same descriptor slots.
-- Fix the helper call from a forked child, so a child can return the result of a suspendable function instead of inlining it.
+- Exercise a real program that calls `fork` and `execve`, such as a small shell, to see which libc process paths still assume a single address space. The shell now runs eight lines, up to seven program stages out at once, an eighth fork that the process table refuses, a nested exec that keeps the pipe, a nested program that uses the file its parent opened, a nested program that opens names from two levels up while a program at the same depth cannot, both directions of the relay queue and a redirection, so the next step there is a program below the leaf that reads the leaf's private name.
+- The next step on the chain is a fifth instance below the deep program, where a name is renamed by the leaf after the deep program has already resolved it, so the lookup and the descriptor have to disagree on purpose. The fourth layer now covers a rename in the middle of the chain, a name created in the lowest table and a write that travels two execs up, so the remaining gap is a program that keeps a name after its creator is gone.
+- More than eight pipes, which would need a wider mask than one byte per direction.
+- Three signals in one answer, which has room for two.
+- Add a clock behind the poll and select timeout, so a timeout expires without a pipe or signal change.
 - Build the path table from the fetched third party tree or a MEMFS image instead of a hand written map, and add a shebang and interpreter step.
 - Pass the parent runtime environment through the exec call instead of the demo vectors, and size the kernel argument buffers against the real image budget.
 - Move the libc copy from a fixed span and a capped arena to a real per process memory bound, so a large allocation also crosses the fork as private bytes.

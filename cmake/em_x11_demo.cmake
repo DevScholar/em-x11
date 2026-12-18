@@ -101,9 +101,14 @@ function(em_x11_finalize_demo target)
     # a Host on Module.canvas without user JS.  Set Module['emX11NoAutoStart']
     # to true if you want to provide your own Host via createEmX11.
     set(_host_bundle "${EM_X11_SRC}/build/artifacts/em-x11-default-host.js")
-    if(EXISTS "${_host_bundle}")
-        target_link_options(${target} PRIVATE "SHELL:--pre-js=${_host_bundle}")
+    if(NOT EXISTS "${_host_bundle}")
+        message(FATAL_ERROR
+            "The default Host bundle is missing at ${_host_bundle}. "
+            "Layer 1 demos embed it through --pre-js, so building them without it "
+            "produces pages that cannot render. Run \"pnpm run build:host\" first, "
+            "or use \"pnpm build:examples\", which builds it for you.")
     endif()
+    target_link_options(${target} PRIVATE "SHELL:--pre-js=${_host_bundle}")
 
     # Post-js exit hook wraps Emscripten's _exit so ConnectionManager.close()
     # fires before the wasm unwinds. Must be post-js because Emscripten 5.0.3

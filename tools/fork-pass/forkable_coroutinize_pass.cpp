@@ -11,6 +11,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Plugins/PassPlugin.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -36,6 +37,14 @@ constexpr const char *kWaitStatus = "forkable_kernel_wait_status";
 constexpr const char *kExecRequest = "forkable_kernel_request_exec";
 constexpr const char *kExecPathRequest = "forkable_kernel_request_exec_path";
 constexpr const char *kPipeRequest = "forkable_kernel_pipe";
+constexpr const char *kPipe2Request = "forkable_kernel_pipe2";
+constexpr const char *kSignalRequest = "forkable_kernel_signal";
+constexpr const char *kKillRequest = "forkable_kernel_kill";
+constexpr const char *kRaiseRequest = "forkable_kernel_raise";
+constexpr const char *kSigactionRequest = "forkable_kernel_sigaction";
+constexpr const char *kSigprocmaskRequest = "forkable_kernel_sigprocmask";
+constexpr const char *kSigsuspendRequest = "forkable_kernel_request_sigsuspend";
+constexpr const char *kSigsuspendResult = "forkable_kernel_sigsuspend_result";
 constexpr const char *kDup2Request = "forkable_kernel_dup2";
 constexpr const char *kCloseRequest = "forkable_kernel_close";
 constexpr const char *kReadRequest = "forkable_kernel_request_read";
@@ -47,6 +56,11 @@ constexpr const char *kPollResult = "forkable_kernel_poll_result";
 constexpr const char *kSelectRequest = "forkable_kernel_request_select";
 constexpr const char *kSelectResult = "forkable_kernel_select_result";
 constexpr const char *kFcntlRequest = "forkable_kernel_fcntl";
+constexpr const char *kOpenRequest = "forkable_kernel_request_open";
+constexpr const char *kOpenResult = "forkable_kernel_open_result";
+constexpr const char *kLseekRequest = "forkable_kernel_lseek";
+constexpr const char *kUnlinkRequest = "forkable_kernel_request_unlink";
+constexpr const char *kUnlinkResult = "forkable_kernel_unlink_result";
 constexpr const char *kFrameRegister = "forkable_register_frame";
 constexpr const char *kFrameAllocator = "forkable_alloc";
 constexpr const char *kDriveHelper = "forkable_drive_frame";
@@ -69,7 +83,7 @@ constexpr unsigned kFlagPropagated = 4;
 // after its own resume. Result and done state live in the coroutine promise,
 // which CoroSplit places inside the frame. The original function is rebuilt as
 // a driver with the original signature so existing callers stay valid.
-struct ForkableCoroutinizePass : PassInfoMixin<ForkableCoroutinizePass> {
+struct ForkableCoroutinizePass : RequiredPassInfoMixin<ForkableCoroutinizePass> {
   explicit ForkableCoroutinizePass(bool allowBoundedSites)
       : allowBounded(allowBoundedSites) {}
 
@@ -177,6 +191,62 @@ private:
     return callee != nullptr && callee->getName() == "pipe";
   }
 
+  // pipe2 carries the open flags for the pair, including close on exec.
+  static bool isPipe2Call(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "pipe2";
+  }
+
+  // The kernel models four signals by number, so only a constant number in that
+  // set is lowered. SIGUSR1, SIGUSR2, SIGPIPE and SIGTERM cover a demo without
+  // turning every signal call into a kernel call.
+  static bool isModelledSignal(unsigned number) {
+    return number == 10 || number == 12 || number == 13 || number == 15;
+  }
+
+  static bool isSignalCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr || callee->getName() != "signal") {
+      return false;
+    }
+    auto *number = dyn_cast<ConstantInt>(call->getArgOperand(0));
+    return number != nullptr && isModelledSignal(number->getZExtValue());
+  }
+
+  // kill and raise only change the target signal table, so they are retargeted
+  // without a suspend. Delivery happens at the target turn. Every kill call is
+  // rewritten, and the kernel refuses a number it does not model with minus one
+  // instead of falling through to the libc stub.
+  // sigaction and sigprocmask touch only the kernel signal table, so they are
+  // retargeted with their own signature. The kernel reads and writes the
+  // caller struct and set in place while this image is active.
+  static bool isSigactionCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigaction";
+  }
+
+  static bool isSigprocmaskCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigprocmask";
+  }
+
+  // sigsuspend parks the frame until a signal arrives, so it takes the same
+  // request and resume shape as read and wait.
+  static bool isSigsuspendCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "sigsuspend";
+  }
+
+  static bool isKillCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "kill";
+  }
+
+  static bool isRaiseCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "raise";
+  }
+
   static bool isDup2Call(const CallBase *call) {
     const Function *callee = call->getCalledFunction();
     return callee != nullptr && callee->getName() == "dup2";
@@ -216,6 +286,31 @@ private:
     }
     StringRef name = callee->getName();
     return name == "fcntl" || name == "fcntl64";
+  }
+
+  // open resolves a name against the instance file table, so it never touches
+  // the host file system. The libc entry point is variadic and the kernel form
+  // takes a fixed third argument.
+  static bool isOpenCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == "open" || name == "open64";
+  }
+
+  // lseek moves the offset of a file descriptor and unlink drops a name from
+  // the instance file table, so both resolve against the kernel instead of the
+  // host file system.
+  static bool isLseekCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "lseek";
+  }
+
+  static bool isUnlinkCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "unlink";
   }
 
   static bool isWaitCall(const CallBase *call) {
@@ -287,12 +382,18 @@ private:
           execPathFunction[&function] = true;
           suspendableFunction[&function] = true;
         }
-        if (isPipeCall(call) || isDup2Call(call) || isCloseCall(call) ||
-            isReadCall(call) || isWriteCall(call)) {
+        if (isPipeCall(call) || isPipe2Call(call) || isDup2Call(call) ||
+            isCloseCall(call) || isReadCall(call) || isWriteCall(call)) {
           ioCallFunction[&function] = true;
           suspendableFunction[&function] = true;
         }
-        if (isPollCall(call) || isSelectCall(call)) {
+        if (isPollCall(call) || isSelectCall(call) || isSigsuspendCall(call)) {
+          ioCallFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        // A name can belong to another instance, so open and unlink park the
+        // frame until the host has resolved it.
+        if (isOpenCall(call) || isUnlinkCall(call)) {
           ioCallFunction[&function] = true;
           suspendableFunction[&function] = true;
         }
@@ -583,6 +684,13 @@ private:
     SmallVector<CallInst *, 16> execCalls;
     SmallVector<CallInst *, 16> execPathCalls;
     SmallVector<CallInst *, 16> pipeCalls;
+    SmallVector<CallInst *, 16> pipe2Calls;
+    SmallVector<CallInst *, 16> signalCalls;
+    SmallVector<CallInst *, 16> killCalls;
+    SmallVector<CallInst *, 16> raiseCalls;
+    SmallVector<CallInst *, 16> sigactionCalls;
+    SmallVector<CallInst *, 16> sigprocmaskCalls;
+    SmallVector<CallInst *, 16> sigsuspendCalls;
     SmallVector<CallInst *, 16> dup2Calls;
     SmallVector<CallInst *, 16> closeCalls;
     SmallVector<CallInst *, 16> readCalls;
@@ -590,6 +698,9 @@ private:
     SmallVector<CallInst *, 16> pollCalls;
     SmallVector<CallInst *, 16> selectCalls;
     SmallVector<CallInst *, 16> fcntlCalls;
+    SmallVector<CallInst *, 16> openCalls;
+    SmallVector<CallInst *, 16> lseekCalls;
+    SmallVector<CallInst *, 16> unlinkCalls;
     SmallVector<CallInst *, 16> calleeCalls;
     for (Instruction &instruction : instructions(*coroutine)) {
       auto *call = dyn_cast<CallInst>(&instruction);
@@ -620,6 +731,34 @@ private:
         pipeCalls.push_back(call);
         continue;
       }
+      if (isPipe2Call(call)) {
+        pipe2Calls.push_back(call);
+        continue;
+      }
+      if (isSignalCall(call)) {
+        signalCalls.push_back(call);
+        continue;
+      }
+      if (isKillCall(call)) {
+        killCalls.push_back(call);
+        continue;
+      }
+      if (isRaiseCall(call)) {
+        raiseCalls.push_back(call);
+        continue;
+      }
+      if (isSigactionCall(call)) {
+        sigactionCalls.push_back(call);
+        continue;
+      }
+      if (isSigprocmaskCall(call)) {
+        sigprocmaskCalls.push_back(call);
+        continue;
+      }
+      if (isSigsuspendCall(call)) {
+        sigsuspendCalls.push_back(call);
+        continue;
+      }
       if (isDup2Call(call)) {
         dup2Calls.push_back(call);
         continue;
@@ -646,6 +785,18 @@ private:
       }
       if (isFcntlCall(call)) {
         fcntlCalls.push_back(call);
+        continue;
+      }
+      if (isOpenCall(call)) {
+        openCalls.push_back(call);
+        continue;
+      }
+      if (isLseekCall(call)) {
+        lseekCalls.push_back(call);
+        continue;
+      }
+      if (isUnlinkCall(call)) {
+        unlinkCalls.push_back(call);
         continue;
       }
       Function *callee = call->getCalledFunction();
@@ -682,6 +833,29 @@ private:
     for (CallInst *pipeCall : pipeCalls) {
       replaceWithKernelCall(pipeCall, kPipeRequest);
     }
+    for (CallInst *pipeCall : pipe2Calls) {
+      replaceWithKernelCall(pipeCall, kPipe2Request);
+    }
+    for (CallInst *signalCall : signalCalls) {
+      replaceWithKernelCall(signalCall, kSignalRequest);
+    }
+    for (CallInst *killCall : killCalls) {
+      replaceWithKernelCall(killCall, kKillRequest);
+    }
+    for (CallInst *raiseCall : raiseCalls) {
+      replaceWithKernelCall(raiseCall, kRaiseRequest);
+    }
+    for (CallInst *sigactionCall : sigactionCalls) {
+      replaceWithKernelCall(sigactionCall, kSigactionRequest);
+    }
+    for (CallInst *sigprocmaskCall : sigprocmaskCalls) {
+      replaceWithKernelCall(sigprocmaskCall, kSigprocmaskRequest);
+    }
+    for (CallInst *sigsuspendCall : sigsuspendCalls) {
+      insertIoRequestSuspend(sigsuspendCall, kSigsuspendRequest,
+                             kSigsuspendResult, handle, coroSave, coroSuspend,
+                             exitBlock);
+    }
     for (CallInst *dup2Call : dup2Calls) {
       replaceWithKernelCall(dup2Call, kDup2Request);
     }
@@ -706,6 +880,15 @@ private:
     }
     for (CallInst *fcntlCall : fcntlCalls) {
       replaceFcntlCall(fcntlCall);
+    }
+    for (CallInst *openCall : openCalls) {
+      insertOpenSuspend(openCall, handle, coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *lseekCall : lseekCalls) {
+      replaceWithKernelCall(lseekCall, kLseekRequest);
+    }
+    for (CallInst *unlinkCall : unlinkCalls) {
+      insertUnlinkSuspend(unlinkCall, handle, coroSave, coroSuspend, exitBlock);
     }
     for (CallInst *markerCall : markerCalls) {
       insertMarkerSuspend(markerCall, handle, coroSave, coroSuspend, exitBlock);
@@ -844,6 +1027,72 @@ private:
     CallInst *kernelCall =
         builder.CreateCall(replacement, {descriptor, command, argument});
     call->replaceAllUsesWith(kernelCall);
+    call->eraseFromParent();
+  }
+
+  // open has the same shape as fcntl, a fixed three argument call. The two
+  // argument form passes a zero mode. The name is resolved by the kernel, which
+  // may ask the host for it, so the call parks the frame and the descriptor is
+  // read back after the resume.
+  void insertOpenSuspend(CallInst *call, Value *handle, Function *coroSave,
+                         Function *coroSuspend, BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    BasicBlock *block = call->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(call, "open.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    Value *path = call->getArgOperand(0);
+    Value *flags = call->getArgOperand(1);
+    Value *permission = call->arg_size() > 2
+                            ? call->getArgOperand(2)
+                            : ConstantInt::get(int32Type, 0);
+    FunctionType *requestType = FunctionType::get(
+        Type::getVoidTy(context), {path->getType(), int32Type, int32Type}, false);
+    FunctionCallee request =
+        module->getOrInsertFunction(kOpenRequest, requestType);
+    builder.CreateCall(request, {path, flags, permission});
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(call);
+    FunctionCallee result = module->getOrInsertFunction(kOpenResult, int32Type);
+    Value *descriptor = continuationBuilder.CreateCall(result, {});
+    call->replaceAllUsesWith(descriptor);
+    call->eraseFromParent();
+  }
+
+  // unlink drops a name that may live in another instance, so it parks the
+  // frame like open and reports the kernel result after the resume.
+  void insertUnlinkSuspend(CallInst *call, Value *handle, Function *coroSave,
+                           Function *coroSuspend, BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    BasicBlock *block = call->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(call, "unlink.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    Value *path = call->getArgOperand(0);
+    FunctionType *requestType =
+        FunctionType::get(Type::getVoidTy(context), {path->getType()}, false);
+    FunctionCallee request =
+        module->getOrInsertFunction(kUnlinkRequest, requestType);
+    builder.CreateCall(request, {path});
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(call);
+    FunctionCallee result = module->getOrInsertFunction(kUnlinkResult, int32Type);
+    Value *answer = continuationBuilder.CreateCall(result, {});
+    call->replaceAllUsesWith(answer);
     call->eraseFromParent();
   }
 
@@ -1069,7 +1318,7 @@ private:
     CGSCCAnalysisManager cgsccAnalyses;
     ModuleAnalysisManager moduleAnalyses;
 
-    PassBuilder passBuilder;
+    PassBuilder passBuilder(module->getContext());
     passBuilder.registerModuleAnalyses(moduleAnalyses);
     passBuilder.registerCGSCCAnalyses(cgsccAnalyses);
     passBuilder.registerFunctionAnalyses(functionAnalyses);

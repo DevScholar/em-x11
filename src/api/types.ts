@@ -389,8 +389,10 @@ export interface Process {
   readonly pid: number;
   readonly argv: string[];
   readonly thisProgram: string;
-  /** Resolves once the wasm module has finished booting and the
-   *  process's connection is bound. Reject if loading fails. */
+  /** Resolves once the process has opened its display connection and
+   *  its Module is bound. A long-lived main() (a client event loop)
+   *  never has to return, so this can settle while the client runs.
+   *  Rejects if the wasm fails to load or never calls XOpenDisplay. */
   readonly ready: Promise<void>;
   /** Live MEMFS view of the running process. Only valid after
    *  `await ready`. */

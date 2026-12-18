@@ -2,6 +2,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Plugins/PassPlugin.h"
 #include "llvm/Support/raw_ostream.h"
@@ -12,7 +13,7 @@ namespace {
 
 // Whole-module demo pass. It reports what the merged module contains and
 // changes the observable return value of child_value from 7 to 42.
-struct ForkableRewritePass : PassInfoMixin<ForkableRewritePass> {
+struct ForkableRewritePass : RequiredPassInfoMixin<ForkableRewritePass> {
   PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
     errs() << "[forkable-link] module " << module.getModuleIdentifier()
            << " functions " << module.size() << "\n";

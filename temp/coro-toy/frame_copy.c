@@ -21,9 +21,10 @@ int run_frame_copy(int seed) {
   // The promise sits at offset 8, done at offset 8 and result at offset 12.
   int parent_result = *(int *)((unsigned char *)parent + 12);
 
-  // The spilled local sits at offset 24 in the frame this pass builds. The
+  // The spilled local sits at offset 28 in the frame this pass builds, after
+  // the resume slot, the destroy slot, the 16 byte promise and the index. The
   // layout is implementation defined, so this offset is specific to the toy.
-  *(int *)(clone + 24) = 100;
+  *(int *)(clone + 28) = 100;
   ResumeFunction clone_resume = *(ResumeFunction *)clone;
   clone_resume(clone);
   int clone_result = *(int *)(clone + 12);

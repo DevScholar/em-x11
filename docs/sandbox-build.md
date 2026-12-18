@@ -77,41 +77,110 @@ tool rather than project output.
 ## Build order for a Tk runtime with the default Host
 
 `build/artifacts/em-x11-default-host.js` is a Vite IIFE that creates the
-Host when a wasm starts with no user JS. The port injects it through
-`--pre-js` only when the file exists, so build it before the runtime.
+Host when a wasm starts with no user JS. The Tk link inlines it with
+`--pre-js`, so the runtime has to link after the bundle exists.
+
+`apps/tcldide/runtime/CMakeLists.txt` owns that ordering. A custom
+command builds the bundle with the Vite already installed under
+`node_modules`, and depends on every `src/*.ts` file, `vite.host.config.ts`
+and `package.json`. A custom target orders the build before the link,
+and `LINK_DEPENDS` makes the bundle a real link input so a rebuilt bundle
+relinks the runtime. No manual `pnpm build:host` step remains and nothing
+is fetched from the network.
 
 ```
-pnpm run build:host
 cd apps/tcldide && cmake --build build -j
 ```
 
-The port adds its `--pre-js` through `process_args`, which Emscripten
-calls in the compile phase. CMake compiles and links as two emcc runs, so
-that flag never reaches the link. `apps/tcldide/runtime/CMakeLists.txt`
-therefore adds the same `--pre-js` to the `tcldide-runtime-tk` link
-options, guarded by an existence check.
+The port also adds its own `--pre-js` through `process_args`, which
+Emscripten calls in the compile phase. CMake compiles and links as two
+emcc runs, so that flag never reaches the link, which is why the link
+options add it directly.
+
+Deleting the bundle is safe. The next build regenerates it before the
+link runs.
+
+Probes refuse to start when the bundle is older than its sources, so a
+forgotten rebuild cannot produce a passing run that describes old Host
+code. `tools/probes/tk/artifacts.mjs` owns that check and the matching
+rebuild, and uses the same source list as the CMake dependency.
 
 ## Probes
 
-`temp/tk-probe` runs the Tk dialog suite three ways. Each writes a JSON
-verdict next to the harness and exits non-zero on a failed check.
-
-| Command | What it covers |
-| --- | --- |
-| `bash temp/tk-probe/run.sh` | default Host, page and module Worker |
-| `bash temp/tk-probe/run-child.sh` | `createEmX11` plus `child_process.spawn` in a Worker |
-| `bash temp/wait-probe/run.sh` | wait-core unit suite, no browser Host |
-
-`run-child.sh` loads a Vite bundle of `temp/tk-probe/app-path.ts`, because
-the probe imports the TypeScript API under `src/`. Rebuild it after
-editing that entry or the API.
+`tools/probes/run-all.sh` runs every suite and prints a PASS or FAIL line
+per suite with the check count from its JSON verdict. Pass suite names to
+run a subset. Each suite keeps its own output and exit code, so one
+failure does not hide the others.
 
 ```
-node node_modules/vite/bin/vite.js build -c temp/tk-probe/vite.app.config.ts
+bash tools/probes/run-all.sh
+bash tools/probes/run-all.sh host wait
 ```
+
+| Suite | Command | What it covers |
+| --- | --- | --- |
+| `host` | `bash tools/probes/tk/run.sh` | default Host, page and module Worker |
+| `app` | `bash tools/probes/tk/run-child.sh` | `createEmX11` plus `child_process.spawn` in a Worker |
+| `wait` | `bash tools/probes/wait/run.sh` | wait-core unit suite, no browser Host |
+
+Each suite asks the OS for a free port through `tools/probes/lib.sh`
+unless `PORT` is set, and each run creates its own temporary directory
+for the Chrome profile and the verdict file. Two instances of the same
+Tk suite can therefore run at once without sharing a port, a profile or
+a result file. The directory is removed from the runner's EXIT trap,
+after the browser has been reaped.
+
+The wait suite still rebuilds `probe-jspi.js` and `probe-async.js` in
+place, so concurrent wait runs share those build outputs even though the
+browser side is isolated.
+
+In CI, run `pnpm probe:check --quiet` before the suites. It fails fast
+when a bundle predates its sources, and running it after the suites would
+spend a browser run on stale output before the problem surfaces.
+
+`run-child.sh` loads a Vite bundle of `tools/probes/tk/app-path.ts`, because
+the probe imports the TypeScript API under `src/`. `artifacts.mjs --build
+app` rebuilds that bundle whenever `src/*.ts`, the probe entry,
+`suite-tk.js` or the Vite config is newer, and skips the work otherwise.
+No manual step remains.
+
+The same script sits behind the `tk_probe_app_bundle` CMake target, which
+is not part of `ALL` because the bundle is not a runtime input.
+
+```
+cd apps/tcldide && cmake --build build --target tk_probe_app_bundle
+```
+
+Both artifacts are also reachable through pnpm aliases.
+
+```
+pnpm probe          # every probe suite
+pnpm probe:build    # rebuild stale host and app bundles
+pnpm probe:check    # CI gate, exits 1 when either bundle is stale
+```
+
+`probe:check` is the one command CI needs. It checks both artifacts and
+names the source that is newer than the artifact, so the failure points
+at the file that was edited.
 
 A Worker has no `document` and no `HTMLCanvasElement`, so the default
 Host checks both constructors through a `typeof` guard and stops the text
 input overlay from reaching for a textarea. Without that, the IIFE throws
 before the wasm starts.
+
+## What owns the build order
+
+`apps/tcldide/setup.sh` prepares the Tcl and Tk archives only. It runs
+before any wasm link and never touches the Host bundle, so it needs no
+ordering change.
+
+`pnpm build` still runs `build:host` after `build:native`. Neither step
+consumes the other's output, so the order there is cosmetic. What matters
+is the Tk link, and that target now builds the Host itself.
+
+`pnpm build:apps` runs `build:native` first and then each app build. A
+clean tree therefore reaches the Tk target with the em-x11 archives
+present and lets the target produce the Host. No script needs an extra
+step, and no build script fetches anything over the network beyond what
+`pnpm install` already fetched.
 
