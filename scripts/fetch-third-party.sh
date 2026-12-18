@@ -50,30 +50,39 @@ warn() { printf '    WARNING: %s\n' "$*"; }
 die()  { printf 'fetch-third-party: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
 
+# Verify that a package which is built from a generated parser still has the
+# parser and scanner files the release tarball is expected to ship.
+require_shipped_parser() {
+    local dir="$1" name="$2" missing="" f
+    for f in gram.c gram.h lex.c; do
+        [ -f "$dir/src/$f" ] || missing="$missing $f"
+    done
+    if [ -n "$missing" ]; then
+        die "$name tarball does not ship these generated files:$missing. Install bison and flex, regenerate them from src/gram.y and src/lex.l, and copy the result into the fetch step."
+    fi
+}
+
 have curl
 have tar
 
 check_host_tools() {
-    # Check for host build tools that the user must install themselves.
-    # This script only detects — it does NOT auto-install anything.
-    local missing=""
-
+    # Only the host C compiler is mandatory, because it compiles and runs
+    # libXt's makestrs, whose output the libXt tarball does not ship.
+    #
+    # bison and flex are not checked for. The only package with a grammar is
+    # twm, its tarball ships the generated parser and scanner, and nothing
+    # here regenerates them. See the twm entry in LIBS for the details.
+    #
+    # This script only detects tools, it never installs them.
     if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-        missing="$missing  cc / gcc / clang (host C compiler — needed to compile makestrs for libXt)\n"
-    fi
-    if ! command -v bison >/dev/null 2>&1; then
-        missing="$missing  bison (needed by some third-party configure scripts)\n"
-    fi
-
-    if [ -n "$missing" ]; then
-        printf 'fetch-third-party: the following host tools are required but not found:\n'
-        printf "$missing"
-        printf 'Please install them and re-run.\n'
+        printf 'fetch-third-party: a host C compiler is required but not found.\n'
+        printf 'It is used to compile makestrs for libXt.\n'
+        printf 'Please install it and re-run.\n'
         printf '\n'
-        printf '  Debian/Ubuntu:  sudo apt install gcc bison\n'
-        printf '  Fedora/RHEL:    sudo dnf install gcc bison\n'
-        printf '  macOS:          xcode-select --install && brew install bison\n'
-        printf '  Arch:           sudo pacman -S gcc bison\n'
+        printf '  Debian/Ubuntu:  sudo apt install gcc\n'
+        printf '  Fedora/RHEL:    sudo dnf install gcc\n'
+        printf '  macOS:          xcode-select --install\n'
+        printf '  Arch:           sudo pacman -S gcc\n'
         exit 1
     fi
 }
@@ -145,7 +154,13 @@ LIBS=(
 
     # twm 1.0.13.1 -- Tab Window Manager
     #   URL: https://www.x.org/releases/individual/app/twm-1.0.13.1.tar.xz
-    "twm       twm       1.0.13.1 https://www.x.org/releases/individual/app   app"
+    #   Extra: YACC=true. The tarball already contains the bison output
+    #   (src/gram.c, src/gram.h) and the flex output (src/lex.c), and the
+    #   CMake build compiles them as-is. configure only checks $srcdir/gram.c,
+    #   which is never where the file lives, so it aborts with "yacc not found"
+    #   even though nothing needs to be generated. Handing it a no-op YACC
+    #   keeps the probe happy. Nothing invokes it afterwards.
+    "twm       twm       1.0.13.1 https://www.x.org/releases/individual/app   app       YACC=true"
 
     # glxgears -- OpenGL gear demo from mesa-demos
     #   URL: https://archive.mesa3d.org/demos/mesa-demos-9.0.0.tar.xz
@@ -360,6 +375,15 @@ fetch_one() {
         app)
             # Mirror the full tree, then run configure inside dst.
             cp -r "$extracted/." "$dst/"
+
+            # twm is compiled straight from the bison and flex output in its
+            # tarball, so no yacc or lex run is needed at build time. Check
+            # that the files are there before configure, so a future tarball
+            # that drops them fails here instead of in the compiler.
+            if [ "$name" = "twm" ]; then
+                require_shipped_parser "$dst" "$name"
+            fi
+
             need_configure=1
             run_configure "$dst" "$name" "$extra_config_args" && configure_ok=1
             ;;

@@ -8,14 +8,15 @@
 
 ## Prerequisites (host tools)
 
-The build script requires these host tools. They are **not** auto-installed — the user must install them manually:
+The build script requires one host tool. It is **not** auto-installed, the user must install it manually:
 
 | Tool | Why | Debian/Ubuntu | Fedora | macOS |
 |------|-----|---------------|--------|-------|
 | `cc` / `gcc` / `clang` | Compile `makestrs` from libXt source to generate `StringDefs.c/.h`, `Shell.h` | `sudo apt install gcc` | `sudo dnf install gcc` | `xcode-select --install` |
-| `bison` | Required by some third-party `configure` scripts | `sudo apt install bison` | `sudo dnf install bison` | `brew install bison` |
 
-`fetch-third-party.sh` checks for these tools at startup and prints a clear error message with install instructions if any are missing. It never attempts to install them automatically.
+`fetch-third-party.sh` checks for the host C compiler at startup and prints a clear error message with install instructions if it is missing. It never attempts to install anything automatically.
+
+`bison` and `flex` are not required. The only package with a grammar is twm, and its release tarball already ships the bison output `src/gram.c` and `src/gram.h` plus the flex output `src/lex.c`, so `examples/twm/CMakeLists.txt` compiles those files and nothing regenerates them from `src/gram.y` or `src/lex.l`. twm's own `configure` probes for yacc anyway, because it tests for `gram.c` at the package root and the file lives in `src/`, so `fetch-third-party.sh` passes `YACC=true` for twm to stop the probe from aborting the run. The fetch step also checks that the three files exist before configure runs and stops with an explicit message if a future tarball drops them.
 
 ## One-step setup
 
@@ -55,6 +56,10 @@ em-x11/
 │   ├── xeyes/, xcalc/         —   classic X apps
 │   ├── glxgears/              —   OpenGL demo
 │   └── twm-session/           —   combined twm + xeyes + xcalc
+├── apps/                      — downstream applications (plain directories, not submodules)
+│   ├── tcldide/               —   Tcl/Tk 8.6 runtime, Tk mode links this library
+│   ├── pyodide-tk/            —   Python tkinter via Pyodide side modules
+│   └── motif-wasm/            —   OpenMotif libXm and its demos
 ├── src/                       — TypeScript host/runtime (browser side)
 │   ├── api/                   —   public JS API
 │   ├── host/                  —   window tree, compositor, input routing, …
@@ -76,6 +81,14 @@ Key distinction: `cmake/third-party/` holds CMakeLists.txt for third-party libra
 pnpm build               # library only (cmake -DBUILD_EXAMPLES=OFF + host IIFE)
 pnpm build:examples      # library + all demos + demo site (cmake -DBUILD_EXAMPLES=ON + vite build)
 ```
+
+## Apps (downstream projects)
+
+`apps/<name>/` holds a complete application that consumes this library. Those directories are plain files in this repository, not git submodules and not git subtree merges, so editing and building them needs no extra git commands. They are pnpm workspace packages and share the root `pnpm-lock.yaml`.
+
+- From an app directory the library root is `../..`. `EM_X11_SRC` (motif-wasm) and `EM_X11_DIR` (tcldide, pyodide-tk) override that path, but the default must stay `../..`.
+- Do not add a nested `.git` directory or a per-app `pnpm-lock.yaml`. Both break the single-clone workflow.
+- App `postinstall` hooks are `setup` scripts instead, so `pnpm install` never needs `emcc`. Run `pnpm setup:apps` to prepare external sources and `pnpm build:apps` to build everything.
 
 ## Adding a new third-party dependency
 

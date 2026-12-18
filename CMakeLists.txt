@@ -27,6 +27,9 @@ option(BUILD_EXAMPLES "Build example applications" ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(em_x11_demo)
 
+# Optional fork pass. Off by default so a normal build never needs the plugin.
+include(em_x11_fork_pass)
+
 add_subdirectory(native)
 
 # Third-party X11 libraries. Their CMakeLists.txt files are copied from
@@ -49,4 +52,8 @@ if(BUILD_EXAMPLES)
   add_subdirectory(examples/glxgears)
   # twm wasm artifact needed by twm-session demo (no index.html — not a standalone demo).
   add_subdirectory(examples/twm)
+endif()
+
+if(EM_X11_FORK_PASS)
+  add_subdirectory(examples/fork-hello)
 endif()

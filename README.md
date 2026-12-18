@@ -36,6 +36,21 @@ pnpm build:examples
 pnpm dev
 ```
 
+# Apps
+
+The applications built on top of this library live under `apps/` and share one clone, one install, and one lockfile.
+
+- `apps/tcldide` runs Tcl/Tk programs.
+- `apps/pyodide-tk` runs Python tkinter through Pyodide side modules.
+- `apps/motif-wasm` runs OpenMotif applications.
+
+```bash
+pnpm setup:apps    # build the library, then fetch and build each app's external sources
+pnpm build:apps    # build the library, then every app
+```
+
+Each app still owns its Vite config and dev server, so run `pnpm --filter <package> run dev` from the repo root. The app's package name is the `name` field in its `package.json`.
+
 # Documentation
 
 The JS API surface is documented in [docs/api.md](docs/api.md).

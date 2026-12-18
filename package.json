@@ -23,6 +23,8 @@
     "build:examples:native": "emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=ON && cmake --build build -j",
     "build:examples:native:debug": "emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_EXAMPLES=ON && cmake --build build -j",
     "build:examples:web": "vite build",
+    "setup:apps": "pnpm run build:native && pnpm --filter \"./apps/*\" -r run setup",
+    "build:apps": "pnpm run build:native && pnpm --filter \"./apps/*\" -r run build",
     "dev": "vite",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

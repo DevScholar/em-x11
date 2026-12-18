@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Widget Gallery - Tcldide</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <script type="module">
+      import { loadTcldide } from '../../src/tcldide';
+
+      const tcldide = await loadTcldide({ tk: true });
+
+      const resp = await fetch(new URL('widget_gallery.tcl', import.meta.url).href);
+      const tclCode = await resp.text();
+      await tcldide.runTclAsync(tclCode);
+
+      console.log(`widget-gallery: Tcl ${tcldide.version} / Tk ${tcldide.tkVersion} ready`);
+
+      window.tcldide = tcldide;
+    </script>
+  </body>
+</html>

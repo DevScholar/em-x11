@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#ffffff" />
+		<link rel="icon" href="../favicon.svg" />
+		<link href="../_app/immutable/entry/start.DI-WhCdo.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/BzsGRVKl.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/CbmS9bRL.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/CkpPLO4Y.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/C6t1WDgw.js" rel="modulepreload">
+		<link href="../_app/immutable/entry/app.ac9DWXxR.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/DCl-1CI3.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/KFWqDjDc.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/C8S_8QRT.js" rel="modulepreload">
+		<link href="../_app/immutable/nodes/0.D7BuJ-Fc.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/DUNcNPpq.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/Bwq7RIqN.js" rel="modulepreload">
+		<link href="../_app/immutable/nodes/4.B3SJWOKW.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/B4-eBedm.js" rel="modulepreload">
+		<!--403qbg--><meta name="description" content="Technical specification for HardwareJS, the TypeScript machine runtime that boots Linux / wasm32 and exposes browser hardware through Linux drivers."/> <link rel="canonical" href="https://hardwarejs.com/hardwarejs/"/> <meta property="og:title" content="HardwareJS host runtime"/> <meta property="og:description" content="Workers as CPUs, shared WebAssembly memory, scheduler coordination, virtio, display, networking, USB, serial, and lifecycle."/> <meta property="og:type" content="article"/> <meta property="og:url" content="https://hardwarejs.com/hardwarejs/"/><!----><title>HardwareJS host runtime — HardwareJS</title>
+		<link href="../_app/immutable/assets/0.DxodUdKd.css" rel="stylesheet">
+		<link href="../_app/immutable/assets/4.DvmtTf38.css" rel="stylesheet">
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents"><!--[--><!--[0--><!--[--><a class="skip-link" href="#content">Skip to content</a> <header class="site-header"><div class="header-inner"><a class="brand" href="/" aria-label="HardwareJS specification home"><span class="brand-mark" aria-hidden="true">H</span> <span><strong>HardwareJS</strong> <small>Linux / Wasm specification</small></span></a> <nav aria-label="Primary"><!--[--><a href="/linux/"><span>01</span>Linux / wasm32</a><a href="/hardwarejs/"><span>02</span>HardwareJS</a><a href="/toolchain/"><span>03</span>Toolchain</a><a href="/contracts/"><span>04</span>Contracts</a><a href="/status/"><span>05</span>Status</a><!--]--></nav> <a class="repo-link" href="#source-projects">Source projects ↓</a></div></header> <main id="content"><!--[--><div class="page-shell"><header class="doc-hero svelte-403qbg"><div><p class="eyebrow">Section 02 / machine</p> <h1>HardwareJS</h1> <p class="lede">A TypeScript hardware runtime for WebAssembly kernels. It creates the machine, runs its
+				virtual CPUs, services physical interfaces, and leaves Linux policy to Linux.</p></div> <div class="role-card svelte-403qbg"><span class="svelte-403qbg">ROLE DEFINITION</span> <strong class="svelte-403qbg">HardwareJS is</strong> <p class="svelte-403qbg">boot firmware · CPU host · RAM owner · interrupt fabric · device backend</p> <strong class="svelte-403qbg">HardwareJS is not</strong> <p class="svelte-403qbg">a syscall polyfill · a POSIX shim · a VFS · a process model · a Linux emulator</p></div></header> <div class="doc-layout"><aside class="toc"><strong>On this page</strong> <a href="#role">System role</a> <a href="#boot">Boot lifecycle</a> <a href="#workers">Workers &amp; CPUs</a> <a href="#memory">Memory boundaries</a> <a href="#scheduling">Scheduling &amp; lifecycle</a> <a href="#processes">Process orchestration</a> <a href="#devices">Device model</a> <a href="#filesystem">Storage</a> <a href="#display">Display &amp; input</a> <a href="#network">Networking</a> <a href="#physical">USB, PTY &amp; serial</a> <a href="#observability">Failure &amp; observability</a> <a href="#environments">Runtime environments</a></aside> <article class="doc-content"><section class="doc-section" id="role"><span class="kicker">02.01 / SYSTEM ROLE</span> <h2>The browser-facing half of a real kernel port</h2> <p>HardwareJS is the host implementation of the wasm32 machine. It allocates physical
+					RAM, instantiates the kernel module, starts CPU Workers, moves interrupts and device
+					data across shared-memory boundaries, and connects Linux drivers to browser APIs.</p> <p>It deliberately does not reproduce kernel services. File permissions are checked by
+					Linux. TCP and Unix sockets live in Linux. PTY line discipline is Linux <code>N_TTY</code>. Fork and signals are kernel operations whose host-visible pieces
+					are transported by narrow rings.</p> <div class="callout"><p><strong>Design test:</strong> if a capability belongs to a normal Linux subsystem,
+						its authoritative state belongs in shared kernel memory. HardwareJS may transport
+						or persist bytes, but it does not become the second source of truth.</p></div> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">public exports</a> · <a href="https://brintos.io/brintos/hardwarejs">runtime overview</a></p></section> <section class="doc-section" id="boot"><span class="kicker">02.02 / BOOT LIFECYCLE</span> <h2>Preflight first; allocate only after compatibility</h2> <p><code>bootKernel()</code> is the primary Linux machine entry point. Before creating
+					Workers, it probes the WebAssembly features required by the shipped kernel and reports
+					an attributed error if the engine cannot compile them. The current kernel is
+					single-memory; the retired multi-memory probe is no longer a browser requirement.</p> <div class="flow" aria-label="HardwareJS boot lifecycle"><div><span>1 / PROBE</span><strong>Engine support</strong><small>Threads, shared memory, bulk memory</small></div> <div><span>2 / CREATE</span><strong>PhysRam</strong><small>Shared kernel memory and bounds</small></div> <div><span>3 / COMPILE</span><strong>vmlinux</strong><small>Deduplicate the process-side module</small></div> <div><span>4 / START</span><strong>Workers</strong><small>Kernel CPU 0 and fixed CPU pool</small></div> <div><span>5 / ATTACH</span><strong>Backends</strong><small>Rings, virtqueues, controls</small></div></div> <pre><code>import { bootKernel, PhysRam } from "@brintos/hardwarejs";
+
+const ram = new PhysRam({
+  initialPages: 16_384,
+  maximumPages: 16_384
+});
+
+let controls;
+const result = await bootKernel({
+  ram,
+  wasmBytes: vmlinux,
+  workerEntry: new URL("./kernelWorker.mjs", import.meta.url),
+  platform: "browser",
+  num_vcpu: 5, // CPU 0 + four process CPUs
+  cmdline: "console=ttyWASM0 rootfstype=virtiofs",
+  onControls: (value) => { controls = value; },
+  onDmesg: (level, text) => renderDmesg(level, text)
+});</code></pre> <p>Callers can provide an already compiled <code>WebAssembly.Module</code> to avoid a
+					second main-thread compile. Kernel Workers still compile inside their own isolate,
+					because a Worker cannot inherit a JavaScript execution stack or instance.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">bootKernel.ts</a> · <a href="https://brintos.io/brintos/hardwarejs">wasmBootPreflight.ts</a> · <a href="https://brintos.io/brintos/hardwarejs">physRam.ts</a></p></section> <section class="doc-section" id="workers"><span class="kicker">02.03 / WORKERS &amp; CPUs</span> <h2>A fixed CPU pool hosts an unbounded process population</h2> <p>The dedicated kernel Worker is CPU 0. A fixed pool of process Workers receives CPU
+					IDs 1 through N. Each process Worker instantiates <code>vmlinux.wasm</code> against
+					the common kernel memory and binds the user memory for its current address space.
+					Resident tasks multiplex onto the pool instead of creating one permanent Worker per
+					process.</p> <figure class="cpu-model svelte-403qbg"><div class="cpu-model-viewport svelte-403qbg"><a href="../images/hardwarejs-cpu-model.png" aria-label="Open the HardwareJS CPU model at full resolution" class="svelte-403qbg"><img src="../images/hardwarejs-cpu-model.png" alt="HardwareJS CPU model showing the browser main thread, a dedicated kernel Worker, a four-Worker virtual CPU pool, vmlinux.wasm instances, process modules, per-process memory, and kernel memory shared across Workers." width="2592" height="1404" loading="lazy" decoding="async" class="svelte-403qbg"/></a></div> <figcaption class="svelte-403qbg">An illustrative four-slot process-CPU pool. Every CPU Worker instantiates <code>vmlinux.wasm</code> against the same kernel <code>SharedArrayBuffer</code>; the scheduled process contributes its own user
+						memory, which its threads can share. CPU 0 remains the dedicated kernel Worker. <a href="../images/hardwarejs-cpu-model.png" class="svelte-403qbg">Open the full-resolution model →</a></figcaption></figure> <p>The default topology derives from host concurrency and caps itself at eight total
+					virtual CPUs unless the machine definition supplies a value. Production machines pass
+					an explicit specification. HardwareJS cross-checks an externally created pool against
+					the kernel CPU mask and refuses a mismatch that could corrupt per-CPU state.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">vCPU policy</a> · <a href="https://brintos.io/brintos/hardwarejs">process Worker pool</a></p></section> <section class="doc-section" id="memory"><span class="kicker">02.04 / MEMORY BOUNDARIES</span> <h2>Shared bytes, explicit authority</h2> <p><code>PhysRam</code> owns the kernel <code>SharedArrayBuffer</code>-backed <code>WebAssembly.Memory</code>. It also manages
+					the lifecycle and accounting of user-memory objects used by process address spaces.
+					Every kernel Worker and device backend sees the same physical bytes.</p> <div class="table-wrap"><table><thead><tr><th>Memory</th><th>Visible to</th><th>Contents</th><th>Authority</th></tr></thead><tbody><tr><td><code>env.kernel_memory</code></td><td>All kernel instances and device backends</td><td>Kernel image, Linux state, buffers, rings</td><td>Linux allocators and driver contracts</td></tr><tr><td><code>env.user_memory</code></td><td>One process program and its hosting Worker</td><td>Executable, heap, stack, shared objects</td><td>Linux mm plus loader contract</td></tr><tr><td>Browser objects</td><td>Main thread or backend owner</td><td>Canvas, USBDevice, SerialPort, WebSocket</td><td>Browser permissions and HardwareJS lifecycle</td></tr></tbody></table></div> <p>User pointers are never silently dereferenced in the kernel module. The <code>linux.raw_copy_to_user</code>, <code>linux.raw_copy_from_user</code>, and <code>linux.raw_clear_user</code> imports execute on a process Worker where both
+					memories are available. Bounds failures return bytes-not-copied; a kernel Worker
+					without user memory throws an attributed boundary error.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">PhysRam</a> · <a href="https://brintos.io/brintos/hardwarejs">uaccess boundary</a></p></section> <section class="doc-section" id="scheduling"><span class="kicker">02.05 / SCHEDULING &amp; MACHINE LIFECYCLE</span> <h2>Drive slices; park at clean boundaries</h2> <p>Worker drive loops enter runnable kernel or user continuations for bounded slices.
+					When Linux blocks, the continuation parks and the Worker can return to its event loop.
+					An external device completion increments the shared scheduler wake word, notifies the
+					appropriate Atomics wait, and injects the matching interrupt.</p> <dl class="definition-list"><dt><code>pause()</code></dt><dd>Requests a cooperative freeze at the next clean slice boundary.</dd> <dt><code>resume()</code></dt><dd>Clears the shared pause word and wakes paused Workers.</dd> <dt><code>isPaused()</code></dt><dd>Reads the machine-level pause state.</dd> <dt><code>dispose()</code></dt><dd>Stops the kernel Worker, CPU pool, ring consumers, device loops, and scheduler tick.</dd></dl> <p>Pause preserves continuations; dispose ends them. Both operations are idempotent.
+					The steady-state pause check is one atomic load per slice. A configured watchdog is
+					an absolute machine-lifetime cap, not an inactivity timer, and reports loudly before
+					teardown.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">KernelControls</a> · <a href="https://brintos.io/brintos/hardwarejs">kernel Worker drive loop</a></p></section> <section class="doc-section" id="processes"><span class="kicker">02.06 / PROCESS ORCHESTRATION</span> <h2>Transporting Linux process decisions</h2> <p>The kernel publishes spawn and signal requests through fixed-layout rings in kernel
+					memory. HardwareJS consumers drain those rings and perform the host-only part:
+					allocate or select a Worker, clone/instantiate a WebAssembly image, bind its user
+					memory, and enter the continuation. Linux remains the owner of pid state, file tables,
+					process groups, pipes, and signal policy.</p> <div class="table-wrap"><table><thead><tr><th>Component</th><th>Consumes</th><th>Host responsibility</th></tr></thead><tbody><tr><td><code>SpawnRingConsumer</code></td><td>fork/thread requests</td><td>Validate slot, choose Worker, invoke spawn handler</td></tr><tr><td><code>makeKernelSpawnHandler</code></td><td>kernel process description</td><td>Clone memory/continuation or replace executable</td></tr><tr><td><code>SignalRingConsumer</code></td><td>target delivery requests</td><td>Route wake/entry to the owning process Worker</td></tr><tr><td>Child image registry</td><td>compiled image records</td><td>Reuse immutable WebAssembly compilation artifacts</td></tr></tbody></table></div> <p>Older JavaScript registries for pipes, file descriptors, and process groups have been
+					retired. Their state now lives where Linux expects it: in the kernel.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">spawn ring</a> · <a href="https://brintos.io/brintos/hardwarejs">signal ring</a> · <a href="https://brintos.io/brintos/hardwarejs">spawn handler</a></p></section> <section class="doc-section" id="devices"><span class="kicker">02.07 / DEVICE MODEL</span> <h2>Linux frontends, TypeScript backends</h2> <p>Virtio devices use split rings located in shared kernel memory. Linux negotiates and
+					drives the frontend through wasm32 MMIO. HardwareJS parses descriptor chains, moves
+					data to a browser capability, updates the used ring, sets interrupt status, and wakes
+					the scheduler.</p> <div class="flow" aria-label="Virtio request lifecycle"><div><span>DRIVER</span><strong>Queue buffers</strong><small>Linux writes descriptors</small></div> <div><span>MMIO</span><strong>QUEUE_NOTIFY</strong><small>wasm32 driver traps to host</small></div> <div><span>BACKEND</span><strong>Drain chain</strong><small>Validate guest offsets and lengths</small></div> <div><span>BROWSER</span><strong>Perform I/O</strong><small>Storage, Canvas, network, device</small></div> <div><span>IRQ</span><strong>Complete</strong><small>Used ring, pending bit, wake word</small></div></div> <div class="table-wrap"><table><thead><tr><th>Guest device</th><th>HardwareJS backend</th><th>Browser or host edge</th></tr></thead><tbody><tr><td>virtio-fs</td><td><code>VirtioFsBackend</code> + <code>FuseServer</code></td><td>Pluggable <code>FsView</code></td></tr><tr><td>virtio-input</td><td><code>VirtioInputBackend</code></td><td>DOM keyboard/pointer capture</td></tr><tr><td>virtio-net</td><td><code>VirtioNetBackend</code> + <code>NetShim</code></td><td>fetch and packet uplink</td></tr><tr><td>wasmdrm</td><td>Framebuffer window + display control</td><td>Canvas ImageData</td></tr><tr><td>wasm USB HCD</td><td><code>UsbHcdBackend</code></td><td>WebUSB</td></tr><tr><td>wasm serial</td><td><code>SerialBridgeBackend</code></td><td>Web Serial</td></tr></tbody></table></div> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">virtqueue parser</a> · <a href="https://brintos.io/brintos/hardwarejs">device backends</a></p></section> <section class="doc-section" id="filesystem"><span class="kicker">02.08 / STORAGE &amp; FILESYSTEM</span> <h2>A FUSE transport over a pluggable view</h2> <p>The guest mounts a normal virtio-fs filesystem. HardwareJS translates its virtqueue
+					traffic into the FUSE wire protocol and serves requests through <code>FsView</code>.
+					The production implementation connects that interface to content-addressed,
+					chunked, cached storage with hash verification.</p> <p>Linux sees inodes, names, modes, ownership, file handles, and byte ranges—not object
+					IDs. The host storage layer sees immutable content and metadata transactions—not
+					Linux task credentials. This separation keeps VFS semantics in the guest while making
+					browser persistence swappable and testable.</p> <pre><code>interface FsView {
+  lookup(parent: bigint, name: Uint8Array): Promise&lt;FsAttr>;
+  read(node: bigint, offset: bigint, length: number): Promise&lt;Uint8Array>;
+  write(node: bigint, offset: bigint, data: Uint8Array): Promise&lt;number>;
+  readdir(node: bigint, offset: bigint): Promise&lt;FsDirent[]>;
+  // plus lifecycle and metadata operations
+}</code></pre> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">FUSE server and FsView</a> · <a href="https://brintos.io/brintos/hardwarejs">virtio-fs backend</a></p></section> <section class="doc-section" id="display"><span class="kicker">02.09 / DISPLAY &amp; INPUT</span> <h2>A shared scanout with kernel-owned mode changes</h2> <p>The wasmdrm driver scans out an ABGR8888 buffer carved from kernel memory. On a
+					little-endian host its bytes are directly compatible with Canvas <code>ImageData</code>. HardwareJS copies the current visible rectangle; the kernel
+					owns the framebuffer console, DRM connector state, and mode commit.</p> <dl class="definition-list"><dt>Framebuffer window</dt><dd>Base, fixed maximum geometry, stride, format, and current visible dimensions.</dd> <dt>Resize control</dt><dd>Four shared words carry requested/applied modes and sequence/ack values.</dd> <dt>Display callback</dt><dd><code>onDisplayControl</code> receives a bounded <code>setMode()</code> surface.</dd> <dt>Input</dt><dd>DOM events are translated to Linux evdev records and delivered through virtio-input.</dd></dl> <p>The scanout is allocated at its maximum configured dimensions. Resize changes the
+					visible mode without relocating the buffer, eliminating a stale-pointer class between
+					the guest and the render loop.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">FbWindow and DisplayControl</a> · <a href="https://brintos.io/brintos/hardwarejs">virtio-input backend</a></p></section> <section class="doc-section" id="network"><span class="kicker">02.10 / NETWORKING</span> <h2>Packets remain packets until an explicit edge</h2> <p>Linux owns Ethernet, IP, TCP/UDP, DNS clients, and sockets. The virtio-net backend
+					moves frames. HardwareJS then chooses one of two explicit host integrations.</p> <div class="spec-grid"><article class="spec-card"><span class="number">NET-A</span> <h3>Browser fetch shim</h3> <p><code>NetShim</code> answers local ARP/DNS/gateway traffic and terminates
+							eligible HTTP flows into browser <code>fetch()</code>. Access is gated by a key
+							read from the guest filesystem.</p></article> <article class="spec-card"><span class="number">NET-B</span> <h3>Packet uplink</h3> <p><code>WebSocketPacketNaasUplink</code> carries raw L3 packets to a remote
+							relay for general network access while Linux retains its network stack.</p></article> <article class="spec-card"><span class="number">NET-C</span> <h3>Test harness</h3> <p>Injectable frame handlers and stub uplinks provide deterministic ARP, echo,
+							error, and queue-completion gates without a live network.</p></article></div> <p>Traffic that no configured boundary can serve is refused with an attributed reason.
+					There is no silent “pretend success” path.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">virtio-net backend</a> · <a href="https://brintos.io/brintos/hardwarejs">NetShim</a> · <a href="https://brintos.io/brintos/hardwarejs">packet uplink</a></p></section> <section class="doc-section" id="physical"><span class="kicker">02.11 / USB, PTY &amp; SERIAL</span> <h2>Permissioned browser devices behind Linux drivers</h2> <div class="table-wrap"><table><thead><tr><th>Boundary</th><th>Guest view</th><th>Host behavior</th><th>Constraint</th></tr></thead><tbody><tr><td>USB</td><td>Virtual host controller and USB core</td><td>Translate URBs to WebUSB transfers</td><td>Browser class policy and user permission</td></tr><tr><td>USB serial</td><td>FTDI driver and normal tty</td><td>WebUSB transfer endpoints</td><td>Supported device descriptors/endpoints</td></tr><tr><td>Console PTY</td><td>PTY pair with kernel N_TTY</td><td>Shared rings carry master input/output</td><td>One ring ABI and explicit winsize</td></tr><tr><td>Web Serial</td><td><code>/dev/ttySER0</code></td><td>Read/write a granted SerialPort</td><td>Secure context and user gesture</td></tr></tbody></table></div> <p>The USB path is a purpose-built virtual HCD, not a browser xHCI emulator. HardwareJS
+					synthesizes the descriptors Linux needs, forwards control and endpoint transfers, and
+					reports attach/detach/error events. Protected WebUSB classes remain unavailable when
+					the browser withholds them.</p> <p class="source-note">SOURCE MAP · <a href="https://brintos.io/brintos/hardwarejs">USB HCD backend</a> · <a href="https://brintos.io/brintos/hardwarejs">PTY bridge</a> · <a href="https://brintos.io/brintos/hardwarejs">serial bridge</a></p></section> <section class="doc-section" id="observability"><span class="kicker">02.12 / FAILURE &amp; OBSERVABILITY</span> <h2>A stopped machine must say why</h2> <p>Boot results distinguish a returned kernel, trap, link failure, instantiation failure,
+					constructor failure, missing entry, watchdog, and host error. Dmesg lines preserve
+					kernel levels. Backends report queue, bounds, protocol, permission, and transport
+					failures through attributed callbacks.</p> <div class="table-wrap"><table><thead><tr><th>Gate</th><th>Prevents</th><th>Failure shape</th></tr></thead><tbody><tr><td>WebAssembly preflight</td><td>Creating a machine an engine cannot run</td><td>Feature-specific error before Worker allocation</td></tr><tr><td>Topology cross-check</td><td>Pool CPU IDs outside kernel per-CPU storage</td><td>Boot refusal with both sizes</td></tr><tr><td>Ring generations</td><td>Completing a reused or stale slot</td><td>Protocol error, no silent delivery</td></tr><tr><td>Virtqueue validation</td><td>Out-of-bounds guest descriptor access</td><td>Backend error tied to queue/device</td></tr><tr><td>Dispose contract</td><td>Workers surviving relaunch/navigation</td><td>Idempotent teardown of every owned loop</td></tr></tbody></table></div> <p>The repository’s vitest gates cover boot probes, fork/exec/dlopen acceptance,
+					virtio-fs, console, framebuffer, input, networking, physical I/O, and lifecycle
+					regressions. Distro-level Node harnesses then exercise complete kernel/userspace
+					artifacts.</p></section> <section class="doc-section" id="environments"><span class="kicker">02.13 / RUNTIME ENVIRONMENTS</span> <h2>Browser first, Node testable</h2> <p>HardwareJS separates platform Worker entry points and injectable host APIs. The same
+					core runtime boots in browsers and under Node-based gates; Canvas, fetch, WebSocket,
+					USB, and serial edges can be replaced by deterministic test implementations.</p> <dl class="definition-list"><dt>Browser requirements</dt><dd>Secure context, cross-origin isolation, SharedArrayBuffer, WebAssembly threads, and bulk memory.</dd> <dt>Optional APIs</dt><dd>WebUSB and Web Serial only when present and permissioned; packet uplink only when configured.</dd> <dt>Node use</dt><dd>Boot, process, scheduler, virtio, and device gates with Node Worker entry points and mocks.</dd> <dt>Compatibility</dt><dd>Feature probing is authoritative; user-agent string guesses are not.</dd></dl> <p>Continue to the <a href="/contracts/">contract reference</a> for field-level host/kernel
+					interfaces, or return to the <a href="/linux/">Linux / wasm32 port</a> for guest-side
+					semantics.</p></section></article></div></div><!--]--><!----></main> <footer><div class="footer-grid"><div><a class="footer-brand" href="/">hardwarejs.com</a> <p>A public specification for a real Linux kernel compiled to WebAssembly and the host runtime that makes it a machine.</p></div> <div><h2>Specification</h2> <a href="/linux/">Linux / wasm32</a> <a href="/hardwarejs/">HardwareJS</a> <a href="/toolchain/">Compiler toolchain</a> <a href="/contracts/">Boundary contracts</a> <a href="/status/">Release status</a> <a href="/#comparisons">Comparative landscape</a></div> <div id="source-projects"><h2>Project</h2> <a href="https://brintos.io/brintos/linux">Linux source</a> <a href="https://brintos.io/brintos/hardwarejs">HardwareJS source</a> <a href="https://brintos.io/brintos/hwjs-cc">hwjs-cc source</a></div> <div class="footer-status"><span class="status-dot" aria-hidden="true"></span> <div><strong>Specification snapshot</strong> <small>Rolling kernel targets · updated 2026-07-24</small></div></div></div> <div class="footer-stewardship"><span>Developed and funded by <a href="https://brintos.io">brintOS, Inc.</a></span> <span>Open technical specification · hardwarejs.com</span></div></footer><!--]--><!--]--> <!--[-1--><!--]--><!--]-->
+			
+			<script>
+				{
+					__sveltekit_1dec7ee = {
+						base: new URL("..", location).pathname.slice(0, -1)
+					};
+
+					const element = document.currentScript.parentElement;
+
+					Promise.all([
+						import("../_app/immutable/entry/start.DI-WhCdo.js"),
+						import("../_app/immutable/entry/app.ac9DWXxR.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element, {
+							node_ids: [0, 4],
+							data: [null,null],
+							form: null,
+							error: null
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

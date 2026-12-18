@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>No-GUI - Tcldide</title>
+    <style>
+      .highlight { background: #ffeb3b; padding: 0 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>No-GUI - Tcldide</h1>
+      <p>Tcl→DOM commands, no Tk.</p>
+
+      <div id="status">Loading...</div>
+
+      <section id="results" hidden>
+        <h2>runTcl / runTclAsync</h2>
+        <div>
+          runTcl('expr 1 + 1')
+          → "<span id="r1"></span>"
+        </div>
+        <div>
+          runTcl('set a 40; set b 2; expr {$a + $b}')
+          → "<span id="r2"></span>"
+        </div>
+        <div>
+          runTclAsync('expr {$x * $y}')
+          → "<span id="r3"></span>"
+        </div>
+
+        <h2>::tcldide::dom attr</h2>
+        <div>
+          <span id="dom-demo-1">(before)</span>
+        </div>
+        <div id="dom-demo-2">(before)</div>
+        <div>
+          Matched <span id="dom-count"></span> element(s).
+        </div>
+
+        <h2>::tcldide::jscall</h2>
+        <div>
+          JS doubler(21) via jscall
+          → "<span id="js-demo-1"></span>"
+        </div>
+        <div>
+          JS greet("World") via jscall
+          → "<span id="js-demo-2"></span>"
+        </div>
+        <div>
+          JS sum(10, 20, 30, 40) via jscall (multi-arg)
+          → "<span id="js-demo-3"></span>"
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { loadTcldide } from '../../src/tcldide';
+
+      const tcldide = await loadTcldide();
+
+      document.getElementById('status').textContent =
+        `Tcl ${tcldide.version} loading complete.`;
+
+      document.getElementById('results').hidden = false;
+
+      // ---- runTcl / runTclAsync ----
+
+      try {
+        document.getElementById('r1').textContent = tcldide.runTcl('expr 1 + 1');
+      } catch (e) {
+        document.getElementById('r1').textContent = String(e);
+      }
+
+      try {
+        document.getElementById('r2').textContent = tcldide.runTcl('set a 40; set b 2; expr {$a + $b}');
+      } catch (e) {
+        document.getElementById('r2').textContent = String(e);
+      }
+
+      try {
+        await tcldide.runTclAsync('set x 7; set y 8');
+        document.getElementById('r3').textContent = await tcldide.runTclAsync('expr {$x * $y}');
+      } catch (e) {
+        document.getElementById('r3').textContent = String(e);
+      }
+
+      // ---- ::tcldide::dom attr ----
+
+      try {
+        // Set textContent on a single element by id
+        tcldide.runTcl('::tcldide::dom attr "#dom-demo-1" textContent "set via Tcl →DOM"');
+
+        // Set textContent + className on all elements matching a selector
+        tcldide.runTcl('::tcldide::dom attr "#dom-demo-2" textContent "also set via ::tcldide::dom"');
+        tcldide.runTcl('::tcldide::dom attr "#dom-demo-2" className "highlight"');
+
+        // Count how many elements were matched
+        const count = tcldide.runTcl('::tcldide::dom attr "h2" title "section-heading"');
+        document.getElementById('dom-count').textContent = count;
+      } catch (e) {
+        document.getElementById('dom-count').textContent = String(e);
+      }
+
+      // ---- ::tcldide::jscall ----
+
+      try {
+        // Register a JS function: int doubler(int) → returns x*2
+        const doublerIdx = tcldide.registerJsFunc((x) => x * 2);
+        tcldide.runTcl(`set ::doublerIdx ${doublerIdx}`);
+
+        const doubled = tcldide.runTcl('::tcldide::jscall $::doublerIdx int int 21');
+        document.getElementById('js-demo-1').textContent = doubled;
+      } catch (e) {
+        document.getElementById('js-demo-1').textContent = String(e);
+      }
+
+      try {
+        // Register a JS function: string greet(string) → returns "Hello, <name>!"
+        const greetIdx = tcldide.registerJsFunc((name) => `Hello, ${name}!`);
+        tcldide.runTcl(`set ::greetIdx ${greetIdx}`);
+
+        const greeting = tcldide.runTcl('::tcldide::jscall $::greetIdx string string World');
+        document.getElementById('js-demo-2').textContent = greeting;
+      } catch (e) {
+        document.getElementById('js-demo-2').textContent = String(e);
+      }
+
+      try {
+        // Multi-arg: args packed as Tcl list, JS fn parses and sums
+        const sumIdx = tcldide.registerJsFunc((packed) => {
+          return packed.trim().split(/\s+/).reduce((a, s) => a + Number(s), 0);
+        });
+        tcldide.runTcl(`set ::sumIdx ${sumIdx}`);
+
+        const total = tcldide.runTcl('::tcldide::jscall $::sumIdx int string 10 20 30 40');
+        document.getElementById('js-demo-3').textContent = total;
+      } catch (e) {
+        document.getElementById('js-demo-3').textContent = String(e);
+      }
+
+      console.log('no-gui: Tcl', tcldide.globals.get('tcl_version'));
+      console.log('em-x11 loaded:', tcldide.emX11 ? 'YES' : 'NO');
+    </script>
+  </body>
+</html>

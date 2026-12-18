@@ -35,7 +35,7 @@ redirected to them.
 **Necessity**: core-essential for all consumers. Every Tcl/Tk event loop calls
 `select()`; without these overrides it never yields to the browser and
 busy-loops. tcldide-runtime-base uses a trimmed copy
-([tcl-poll.c](../../tcldide/runtime/tcl-poll.c)) without Display-fd
+([tcl-poll.c](../apps/tcldide/runtime/tcl-poll.c)) without Display-fd
 handling, pushback buffer, or signal delivery. tcldide-runtime-tk and
 pyodide-tk get the full version via libX11.a / libX11.so.
 

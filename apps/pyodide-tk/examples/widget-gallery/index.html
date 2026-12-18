@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Widget Gallery - PyodideTk</title>
+    <link rel="icon" href="data:," />
+    <link rel="preload" as="fetch" type="application/wasm"
+          href="/pyodide/pyodide.asm.wasm" />
+    <link rel="preload" as="fetch"
+          href="/pyodide/python_stdlib.zip" />
+    <link rel="preload" as="fetch"
+          href="/pyodide-tk-assets/libs.tar" />
+    <link rel="preload" as="fetch"
+          href="/pyodide-tk-assets/python.tar" />
+    <link rel="stylesheet" href="/examples/_shared/style.css" />
+  </head>
+  <body>
+    <h1>Widget Gallery</h1>
+    <canvas id="canvas" width="1024" height="768"></canvas>
+    <div id="log">booting…</div>
+
+    <script type="text/python" id="demo" data-src="demo.py"></script>
+
+    <script type="module" src="/examples/_shared/boot.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#ffffff" />
+		<link rel="icon" href="../favicon.svg" />
+		<link href="../_app/immutable/entry/start.DI-WhCdo.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/BzsGRVKl.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/CbmS9bRL.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/CkpPLO4Y.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/C6t1WDgw.js" rel="modulepreload">
+		<link href="../_app/immutable/entry/app.ac9DWXxR.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/DCl-1CI3.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/KFWqDjDc.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/C8S_8QRT.js" rel="modulepreload">
+		<link href="../_app/immutable/nodes/0.D7BuJ-Fc.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/DUNcNPpq.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/Bwq7RIqN.js" rel="modulepreload">
+		<link href="../_app/immutable/nodes/7.DMCDTjuO.js" rel="modulepreload">
+		<link href="../_app/immutable/chunks/B4-eBedm.js" rel="modulepreload">
+		<!--zmpx08--><meta name="description" content="Technical specification for hwjs-cc: the pinned LLVM/Clang toolchain and HwjsCoroutinize pass that make Linux continuations forkable and resumable on WebAssembly."/> <link rel="canonical" href="https://hardwarejs.com/toolchain/"/> <meta property="og:title" content="hwjs-cc — compiler-native continuations for WebAssembly"/> <meta property="og:description" content="How a custom LLVM pass turns opaque WebAssembly call stacks into resumable, copyable continuation state for Linux."/> <meta property="og:type" content="article"/> <meta property="og:url" content="https://hardwarejs.com/toolchain/"/><!----><title>hwjs-cc LLVM coroutine toolchain — HardwareJS</title>
+		<link href="../_app/immutable/assets/0.DxodUdKd.css" rel="stylesheet">
+		<link href="../_app/immutable/assets/7.BTrFQ40n.css" rel="stylesheet">
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents"><!--[--><!--[0--><!--[--><a class="skip-link" href="#content">Skip to content</a> <header class="site-header"><div class="header-inner"><a class="brand" href="/" aria-label="HardwareJS specification home"><span class="brand-mark" aria-hidden="true">H</span> <span><strong>HardwareJS</strong> <small>Linux / Wasm specification</small></span></a> <nav aria-label="Primary"><!--[--><a href="/linux/"><span>01</span>Linux / wasm32</a><a href="/hardwarejs/"><span>02</span>HardwareJS</a><a href="/toolchain/"><span>03</span>Toolchain</a><a href="/contracts/"><span>04</span>Contracts</a><a href="/status/"><span>05</span>Status</a><!--]--></nav> <a class="repo-link" href="#source-projects">Source projects ↓</a></div></header> <main id="content"><!--[--><div class="page-shell"><header class="doc-hero svelte-zmpx08"><div><p class="eyebrow">Section 03 / compiler substrate</p> <h1>hwjs-cc</h1> <p class="lede">A pinned LLVM/Clang toolchain and whole-program transformation that turn suspendable
+				WebAssembly call stacks into explicit, resumable state in linear memory.</p></div> <div class="identity svelte-zmpx08"><span class="svelte-zmpx08">TOOLCHAIN IDENTITY</span> <dl class="svelte-zmpx08"><div class="svelte-zmpx08"><dt class="svelte-zmpx08">Compiler</dt><dd class="svelte-zmpx08">brintOS LLVM 22 fork</dd></div> <div class="svelte-zmpx08"><dt class="svelte-zmpx08">Transform</dt><dd class="svelte-zmpx08">HwjsCoroutinize</dd></div> <div class="svelte-zmpx08"><dt class="svelte-zmpx08">Link driver</dt><dd class="svelte-zmpx08">wasmld</dd></div> <div class="svelte-zmpx08"><dt class="svelte-zmpx08">Default drive</dt><dd class="svelte-zmpx08">flat trampoline</dd></div> <div class="svelte-zmpx08"><dt class="svelte-zmpx08">Suspension</dt><dd class="svelte-zmpx08">instrumentation-native</dd></div> <div class="svelte-zmpx08"><dt class="svelte-zmpx08">Output</dt><dd class="svelte-zmpx08">wasm32-hwjs</dd></div></dl></div></header> <div class="doc-layout"><aside class="toc"><strong>On this page</strong> <a href="#purpose">Purpose</a> <a href="#components">Toolchain components</a> <a href="#pipeline">Compilation pipeline</a> <a href="#publication">Suspension publication</a> <a href="#transform">Coroutine transform</a> <a href="#operations">Park, resume &amp; fork</a> <a href="#control-flow">Control-flow coverage</a> <a href="#modules">Dynamic modules</a> <a href="#drivers">Drivers &amp; triples</a> <a href="#assurance">Provenance &amp; gates</a> <a href="#boundaries">Design boundaries</a> <a href="#sources">Source index</a></aside> <article class="doc-content"><section class="doc-section" id="purpose"><span class="kicker">03.01 / PURPOSE</span> <h2>The engine stack cannot be a Linux process image</h2> <p>A running WebAssembly engine owns a native control stack that guest code cannot
+					inspect, copy, or relocate. Linux needs stronger operations: a blocking path must
+					release its Worker, bounded preemption must stop at controlled points, and <code>fork()</code> must duplicate a continuation so parent and child can return from
+					the same call with different values.</p> <p><code>HwjsCoroutinize</code> changes the representation. Suspendable frames keep
+					their live state and resume point in WebAssembly linear memory. The scheduler can
+					then park, resume, reify, or copy that state without asking the JavaScript engine to
+					expose its own stack.</p> <div class="callout"><p><strong>One mechanism:</strong> the shipped system does not use Emscripten,
+						Binaryen, Asyncify, or JSPI. Suspension and continuation ownership are entirely
+						compiler-native.</p></div></section> <section class="doc-section" id="components"><span class="kicker">03.02 / COMPONENTS</span> <h2>One pinned compiler lineage</h2> <div class="spec-grid"><article class="spec-card"><span class="number">LLVM</span> <h3>brintOS LLVM fork</h3> <p>Clang, LLVM libraries, and wasm-ld are built from the same pinned LLVM 22
+							lineage, including the wasm32-hwjs coroutine, linker, and machine-code changes.</p></article> <article class="spec-card"><span class="number">PASS</span> <h3>HwjsCoroutinize</h3> <p>An out-of-tree LLVM pass plugin marks the suspend-reachable closure, lowers
+							frames, emits drive and relocation metadata, and refuses unsupported shapes.</p></article> <article class="spec-card"><span class="number">DRIVERS</span> <h3>hwjs-cc front door</h3> <p><code>wasmcc</code>, <code>wasmcc-glibc</code>, <code>wasmld</code>, <code>wasmar</code>, and <code>wasmrun</code> make the pinned compiler usable
+							by ordinary package build systems.</p></article></div> <p>LLVM pass plugins do not have a stable cross-version ABI. The plugin must be built
+					against—and loaded by—the exact LLVM checkout used for compilation. This is an
+					enforced dependency, not a recommendation.</p></section> <section class="doc-section" id="pipeline"><span class="kicker">03.03 / PIPELINE</span> <h2>The transform runs once over the merged program</h2> <div class="compiler-flow svelte-zmpx08" aria-label="hwjs-cc compilation pipeline"><div class="svelte-zmpx08"><span class="svelte-zmpx08">1 / COMPILE</span><strong class="svelte-zmpx08">Clang</strong><small class="svelte-zmpx08">C or C++ → LLVM bitcode</small></div> <i aria-hidden="true" class="svelte-zmpx08">→</i> <div class="svelte-zmpx08"><span class="svelte-zmpx08">2 / CLOSE</span><strong class="svelte-zmpx08">llvm-link</strong><small class="svelte-zmpx08">Program + runtime + libc bitcode</small></div> <i aria-hidden="true" class="svelte-zmpx08">→</i> <div class="svelte-zmpx08"><span class="svelte-zmpx08">3 / LOWER</span><strong class="svelte-zmpx08">HwjsCoroutinize</strong><small class="svelte-zmpx08">One merged-module pass run</small></div> <i aria-hidden="true" class="svelte-zmpx08">→</i> <div class="svelte-zmpx08"><span class="svelte-zmpx08">4 / EMIT</span><strong class="svelte-zmpx08">wasm-ld</strong><small class="svelte-zmpx08">Final executable or side module</small></div></div> <p>Compilation preserves LLVM bitcode instead of prematurely producing final WebAssembly
+					objects. At link time, <code>wasmld</code> merges the application, runtime, and libc
+					bitcode closure, runs the pass once, and only then invokes <code>wasm-ld</code>. That
+					whole-module view lets the pass trace direct and indirect suspension reachability and
+					check the final transformed surface.</p> <pre><code>WASMLD_HWJS=1 wasmcc -O2 -c program.c -o program.o
+WASMLD_HWJS=1 wasmcc program.o -o program.wasm
+
+# conceptual link path
+bitcode inputs → merged.bc → HwjsCoroutinize → wasm-ld → program.wasm</code></pre></section> <section class="doc-section" id="publication"><span class="kicker">03.04 / PUBLICATION</span> <h2>Suspension is a call-graph property</h2> <p>Kernel and runtime interfaces publish blocking behavior with <code>HWJS_SUSPENDS</code>, which carries the <code>hwjs.suspends.v1</code> annotation. The transform follows that contract through
+					direct calls, compatible indirect targets, and explicitly described host boundaries.
+					Every caller that can remain live over a park must participate in the transform.</p> <dl class="definition-list"><dt><code>HWJS_SUSPENDS</code></dt> <dd>Publishes that the function may suspend and seeds the transitive transform wave.</dd> <dt><code>HWJS_NATIVE</code></dt> <dd>Marks an intentionally non-suspending native arm; it is a reviewed carve-out, not an escape hatch.</dd> <dt>Boundary import</dt> <dd>A host-facing leaf whose park is serviced outside the module.</dd> <dt>Refusal</dt> <dd>An attributed build failure when the pass cannot prove a safe transformation.</dd></dl> <p>Selective publication avoids transforming code that cannot suspend. It is also a
+					soundness contract: allowing an unpublished native frame to remain above a park would
+					leave part of the continuation trapped on the engine stack.</p></section> <section class="doc-section" id="transform"><span class="kicker">03.05 / TRANSFORMATION</span> <h2>From native frames to a flat resume drive</h2> <p>LLVM’s coroutine intrinsics provide the frame-splitting substrate. The pass prepares
+					each suspendable function, makes live values frame-resident, records its resume
+					identity, and lowers it through the pinned CoroSplit implementation. A flat in-wasm
+					trampoline then drives child frames without rebuilding continuation depth as nested
+					JavaScript or engine calls.</p> <div class="state-grid svelte-zmpx08"><div class="svelte-zmpx08"><span class="svelte-zmpx08">NORMAL</span><strong class="svelte-zmpx08">Execute</strong><small class="svelte-zmpx08">Run until return, descend, or park</small></div> <div class="svelte-zmpx08"><span class="svelte-zmpx08">DESCEND</span><strong class="svelte-zmpx08">Drive child</strong><small class="svelte-zmpx08">Move to the published child frame</small></div> <div class="svelte-zmpx08"><span class="svelte-zmpx08">PARK</span><strong class="svelte-zmpx08">Yield</strong><small class="svelte-zmpx08">Return control with continuation state intact</small></div> <div class="svelte-zmpx08"><span class="svelte-zmpx08">RETURN</span><strong class="svelte-zmpx08">Unwind</strong><small class="svelte-zmpx08">Resume the parent with the result</small></div></div> <p>The frame also carries typed relocation information for pointers that must remain
+					valid when a continuation is materialized. Current production <code>fork()</code> copies at zero relocation delta, while the descriptors preserve the stronger ABI and
+					its validation path.</p></section> <section class="doc-section" id="operations"><span class="kicker">03.06 / OPERATIONS</span> <h2>Park is cheap; reification is explicit</h2> <div class="table-wrap"><table><thead><tr><th>Operation</th><th>State transition</th><th>Purpose</th></tr></thead><tbody><tr><td>Park</td><td>Save the boundary frame’s live state and return to its driver</td><td>Release the Worker while work is blocked</td></tr><tr><td>Resume</td><td>Re-enter through the recorded frame and resume point</td><td>Continue after a wake or completion</td></tr><tr><td>Reify</td><td>Materialize the live continuation chain in linear memory</td><td>Make continuation structure explicit and inspectable</td></tr><tr><td>Fork</td><td>Copy memory and continuation state, then split return values</td><td>Create independently advancing parent and child processes</td></tr><tr><td>Safepoint</td><td>Cooperatively yield at a compiler-controlled bounded interval</td><td>Support bounded preemption without arbitrary engine interruption</td></tr></tbody></table></div> <p>These operations share one continuation representation. There is no separate “fast”
+					engine suspension whose opaque state later has to be reconciled with Linux process
+					state.</p></section> <section class="doc-section" id="control-flow"><span class="kicker">03.07 / CONTROL-FLOW COVERAGE</span> <h2>C semantics survive suspension</h2> <p>Real libc and shell code exercise more than straight-line calls. The pass composes
+					coroutine lowering with native WebAssembly exception handling, <code>setjmp</code>/<code>longjmp</code> across frames, natural returns, indirect
+					dispatch, dynamic stack allocations, and compiler-inserted safepoints. Where an
+					address may outlive a park, it is either placed in a frame-owned region with known
+					pointer structure or refused.</p> <div class="callout attention svelte-zmpx08"><p><strong>Never guess:</strong> an opaque pointer escape, invalid SSA after edge
+						insertion, unknown cross-frame transfer, or output verifier failure stops the
+						link with the function and reason attached.</p></div></section> <section class="doc-section" id="modules"><span class="kicker">03.08 / DYNAMIC MODULES</span> <h2>The coroutine ABI crosses <code>dlopen()</code></h2> <p>A side module is compiled through the same merged-bitcode discipline and emits a
+					versioned <code>hwjs.abi</code> manifest. Load-time registries publish suspension,
+					capability, and function-pointer information that a whole-program static link cannot
+					know in advance. Cross-module indirect calls use conservative runtime checks and the
+					same flat drive used inside the main module.</p> <p>The shared continuation arena, table-index identity, transfer side channel, and
+					generation-checked <code>setjmp</code>/<code>longjmp</code> markers let frames span
+					the main executable and loaded objects. ABI or registration mismatches reject the
+					module instead of falling back to a native frame.</p> <div class="callout"><p><strong>Side-module rule:</strong> final native WebAssembly objects cannot bypass
+						the pass. Dynamic modules enter as bitcode, are transformed once, and are linked
+						as PIC only after the coroutine ABI has been emitted and checked.</p></div></section> <section class="doc-section" id="drivers"><span class="kicker">03.09 / DRIVERS &amp; TARGETS</span> <h2>A normal compiler interface for an unusual target</h2> <div class="table-wrap"><table><thead><tr><th>Driver or triple</th><th>Role</th></tr></thead><tbody><tr><td><code>wasmcc</code></td><td>musl C compiler driver; compiles to bitcode and delegates links to wasmld</td></tr><tr><td><code>wasmcc-glibc</code></td><td>glibc-aware C compiler driver with Linux headers and sysroot wiring</td></tr><tr><td><code>wasmld</code></td><td>Bitcode closure, coroutine pass, manifest/provenance checks, and final wasm link</td></tr><tr><td><code>wasmar</code></td><td>Archive wrapper that preserves bitcode members for the final closure</td></tr><tr><td><code>wasm32-hwjs-linux-musl</code></td><td>musl compilation target</td></tr><tr><td><code>wasm32-hwjs-linux-gnu</code></td><td>glibc compilation target</td></tr><tr><td><code>wasm32-hwjs-unknown</code></td><td>Final link and freestanding kernel target</td></tr></tbody></table></div> <p>The compile/link triple split gives libc the expected Linux preprocessor environment
+					while using the WebAssembly linker’s supported freestanding form for final output.
+					Autotools packages can call the wrappers as normal cross-compilers.</p></section> <section class="doc-section" id="assurance"><span class="kicker">03.10 / ASSURANCE</span> <h2>The build proves which pass produced the image</h2> <p>Production builds derive the plugin from the checked-out <code>hwjs-cc</code> revision. A provenance record binds the plugin to that source commit and records that
+					the tree was clean. Consumers reject stale, dirty, unattested, or ABI-incompatible
+					plugins before compiling an artifact.</p> <div class="spec-grid"><article class="spec-card"><span class="number">GATE-01</span><h3>Flipping RED arms</h3> <p>Capability gates deliberately disable one behavior and prove the expected refusal reappears.</p></article> <article class="spec-card"><span class="number">GATE-02</span><h3>Output validity</h3> <p>Function and module verification run on transformed IR; malformed output is never deferred downstream.</p></article> <article class="spec-card"><span class="number">GATE-03</span><h3>Bounded work</h3> <p>Wall-clock and deterministic work budgets convert a runaway analysis into an attributed refusal.</p></article></div></section> <section class="doc-section" id="boundaries"><span class="kicker">03.11 / DESIGN BOUNDARIES</span> <h2>A platform compiler, not a generic wasm post-processor</h2> <ul><li>The pass and its LLVM fork are one versioned lineage; stock Clang is not interchangeable.</li> <li>The transform depends on LLVM IR and whole-program bitcode, not a rewrite of finished wasm bytes.</li> <li>libc is a supplied sysroot and bitcode pool, not bundled into <code>hwjs-cc</code>.</li> <li>Suspension is cooperative and published; arbitrary JavaScript interruption is not the scheduler.</li> <li>Performance cost is concentrated at transformed frames and suspension points; selective publication limits the surface.</li> <li>Unsupported shapes fail the build or module load rather than silently changing C or Linux semantics.</li></ul></section> <section class="doc-section" id="sources"><span class="kicker">03.12 / SOURCE INDEX</span> <h2>Read the implementation and normative contracts</h2> <div class="source-grid svelte-zmpx08"><a href="https://brintos.io/brintos/hwjs-cc" class="svelte-zmpx08"><span class="svelte-zmpx08">REPOSITORY</span><strong class="svelte-zmpx08">brintos/hwjs-cc</strong><small class="svelte-zmpx08">Compiler drivers, pass, tests, and documentation</small></a> <a href="https://brintos.io/brintos/hwjs-cc" class="svelte-zmpx08"><span class="svelte-zmpx08">OPERATIONS</span><strong class="svelte-zmpx08">BUILDING.md</strong><small class="svelte-zmpx08">Build recipe, drivers, targets, and environment contract</small></a> <a href="https://brintos.io/brintos/hwjs-cc" class="svelte-zmpx08"><span class="svelte-zmpx08">SEMANTICS</span><strong class="svelte-zmpx08">SEMANTICS.md</strong><small class="svelte-zmpx08">Reify, resume, fork, and suspension invariants</small></a> <a href="https://brintos.io/brintos/hwjs-cc" class="svelte-zmpx08"><span class="svelte-zmpx08">IMPLEMENTATION</span><strong class="svelte-zmpx08">HwjsCoroutinize</strong><small class="svelte-zmpx08">LLVM pass source and executable gates</small></a></div> <p>Continue with <a href="/linux/">the Linux architecture port</a> for the kernel-facing
+					publication wave, or <a href="/contracts/">the boundary reference</a> for the runtime
+					ABI shared with HardwareJS.</p></section></article></div></div><!--]--><!----></main> <footer><div class="footer-grid"><div><a class="footer-brand" href="/">hardwarejs.com</a> <p>A public specification for a real Linux kernel compiled to WebAssembly and the host runtime that makes it a machine.</p></div> <div><h2>Specification</h2> <a href="/linux/">Linux / wasm32</a> <a href="/hardwarejs/">HardwareJS</a> <a href="/toolchain/">Compiler toolchain</a> <a href="/contracts/">Boundary contracts</a> <a href="/status/">Release status</a> <a href="/#comparisons">Comparative landscape</a></div> <div id="source-projects"><h2>Project</h2> <a href="https://brintos.io/brintos/linux">Linux source</a> <a href="https://brintos.io/brintos/hardwarejs">HardwareJS source</a> <a href="https://brintos.io/brintos/hwjs-cc">hwjs-cc source</a></div> <div class="footer-status"><span class="status-dot" aria-hidden="true"></span> <div><strong>Specification snapshot</strong> <small>Rolling kernel targets · updated 2026-07-24</small></div></div></div> <div class="footer-stewardship"><span>Developed and funded by <a href="https://brintos.io">brintOS, Inc.</a></span> <span>Open technical specification · hardwarejs.com</span></div></footer><!--]--><!--]--> <!--[-1--><!--]--><!--]-->
+			
+			<script>
+				{
+					__sveltekit_1dec7ee = {
+						base: new URL("..", location).pathname.slice(0, -1)
+					};
+
+					const element = document.currentScript.parentElement;
+
+					Promise.all([
+						import("../_app/immutable/entry/start.DI-WhCdo.js"),
+						import("../_app/immutable/entry/app.ac9DWXxR.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element, {
+							node_ids: [0, 7],
+							data: [null,null],
+							form: null,
+							error: null
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

@@ -1,0 +1,38 @@
+# Node / pnpm
+node_modules/
+.pnpm-store/
+.pnpm-debug.log*
+npm-debug.log*
+
+# Third-party source (fetched during postinstall)
+/ignored-area/
+
+# Build outputs
+build/
+dist/
+*.tsbuildinfo
+
+# Generated assets staged into public/ by scripts/stage-assets.sh
+public/pyodide/
+public/pyodide-tk-assets/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Emscripten / wasm intermediate
+*.wasm.map
+
+# Logs
+*.log
+
+# Python Cache
+__pycache__

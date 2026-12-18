@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Tk Entry (XIM smoke test) - Tcldide</title>
+  </head>
+  <body>
+    <script type="module">
+      import { loadTcldide } from '../../src/tcldide';
+
+      const tcldide = await loadTcldide({ tk: true });
+
+      await tcldide.runTclAsync(`
+        label .title -text {Tk entry — XIM smoke test} -font {Helvetica 13 bold} -pady 6
+        pack  .title -fill x
+
+        frame .row -padx 8 -pady 6
+        label .row.l -text "Type here:" -anchor e -width 12
+        entry .row.e -width 30
+        pack  .row.l .row.e -side left -padx 4
+        pack  .row -fill x
+
+        label .echo -text "(press Return in the entry)" \\
+          -relief groove -bd 2 -padx 8 -pady 4 -width 40 \\
+          -anchor w -justify left
+        pack  .echo -padx 8 -pady 4
+
+        label .info -text "Multi-line:" -anchor w -padx 8
+        pack  .info -fill x
+        text  .t -width 40 -height 5
+        pack  .t -padx 8 -pady 4
+        .t insert end "Type here too. ASCII works in Tier A;\\nIME-composed text arrives on commit."
+
+        bind .row.e <Return> {
+          .echo configure -text "got: [.row.e get]"
+        }
+
+        focus .row.e
+      `);
+
+      console.log(`tk-entry: Tcl ${tcldide.version} / Tk ${tcldide.tkVersion} ready`);
+
+      window.tcldide = tcldide;
+    </script>
+  </body>
+</html>

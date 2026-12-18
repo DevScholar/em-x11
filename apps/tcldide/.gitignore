@@ -1,0 +1,15 @@
+*.zip
+*.data
+preGeneratedJs.js
+tcldide.js
+tcldide.wasm
+/jsbuild/
+/library/
+/ignored-area/
+/ecky-l.github.io/
+
+# Demo build outputs (Node toolchain added for tk-hello and future Tk demos)
+/node_modules/
+/build/
+/dist/
+/tcl
