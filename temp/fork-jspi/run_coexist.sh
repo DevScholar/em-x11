@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PLUGIN="$REPO_ROOT/tools/fork-pass/hwjs_coroutinize.so"
+PLUGIN="$REPO_ROOT/tools/fork-pass/forkable_coroutinize.so"
 KERNEL="$REPO_ROOT/tools/fork-pass/kernel.c"
 OPT="${EM_X11_FORK_OPT:-/workspace/llvm23-release/bin/opt}"
 LLVM_LINK="$(dirname "$OPT")/llvm-link"
@@ -27,7 +27,7 @@ emcc -emit-llvm -c "$REPO_ROOT/temp/fork-jspi/coexist.c" -o coexist.bc
 emcc -emit-llvm -c "$REPO_ROOT/temp/fork-jspi/host.c" -o host.bc
 emcc -emit-llvm -c "$KERNEL" -o kernel.bc
 "$LLVM_LINK" coexist.bc host.bc kernel.bc -o merged.bc
-"$OPT" --load-pass-plugin="$PLUGIN" --passes=hwjs-coroutinize merged.bc -o transformed.bc
+"$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize merged.bc -o transformed.bc
 "$LLVM_DIS" transformed.bc -o transformed.ll
 
 grep -q "define ptr @process_main.coro" transformed.ll \
@@ -65,7 +65,7 @@ done
 echo "PASS frame suspension and JSPI ran in one instance"
 
 emcc -emit-llvm -c "$REPO_ROOT/temp/fork-jspi/mixed.c" -o mixed.bc
-if "$OPT" --load-pass-plugin="$PLUGIN" --passes=hwjs-coroutinize mixed.bc -o /dev/null 2> mixed.err; then
+if "$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize mixed.bc -o /dev/null 2> mixed.err; then
   echo "FAIL the pass accepted a function with both mechanisms"
   exit 1
 fi

@@ -1,10 +1,10 @@
 #include <errno.h>
 #include <stdlib.h>
 
-extern int hwjs_fork(void);
-extern void hwjs_suspend(void);
-extern int hwjs_kernel_run(void *root);
-extern int hwjs_kernel_exit(int pid);
+extern int forkable_fork(void);
+extern void forkable_suspend(void);
+extern int forkable_kernel_run(void *root);
+extern int forkable_kernel_exit(int pid);
 extern void *process_main_coro(int initial) __asm__("process_main.coro");
 
 // libc keeps its state and its malloc arena outside the process image. The
@@ -15,13 +15,13 @@ static int heap_anchor = 1;
 static char *before_block;
 
 int process_main(int initial) {
-  hwjs_suspend();
+  forkable_suspend();
   before_block = (char *)malloc(16);
   before_block[0] = 1;
   srand(7);
   errno = 3;
 
-  int pid = hwjs_fork();
+  int pid = forkable_fork();
   if (pid == 0) {
     before_block[0] = 2;
     errno = 2;
@@ -34,7 +34,7 @@ int process_main(int initial) {
   return errno * 1000 + drawn * 100 + offset * 10 + before_block[0];
 }
 
-int hwjs_run(int initial) {
+int forkable_run(int initial) {
   void *root = process_main_coro(initial);
-  return hwjs_kernel_run(root);
+  return forkable_kernel_run(root);
 }

@@ -3,10 +3,10 @@
 
 #include <emscripten.h>
 
-extern void hwjs_suspend(void);
+extern void forkable_suspend(void);
 
 int mixed_mechanisms(int value) {
-  hwjs_suspend();
+  forkable_suspend();
   emscripten_sleep(1);
   return value + 1;
 }

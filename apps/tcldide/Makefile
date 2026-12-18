@@ -1,10 +1,10 @@
 # Build Tcl + Tk static archives for the tcldide-runtime cmake target.
 #
-# This Makefile is *only* the prep stage: download Tcl/Tk source, run their
-# autoconf/configure under emconfigure, and produce libtcl8.6.a / libtk8.6.a
-# under jsbuild/lib. The actual wasm runtime is built by `pnpm build:native`
-# (cmake -> runtime/CMakeLists.txt), which links those archives plus
-# libem_x11.a.
+# This Makefile is *only* the prep stage: download Tcl/Tk source, run the
+# configure script the release tarball ships under emconfigure, and produce
+# libtcl8.6.a / libtk8.6.a under jsbuild/lib. The actual wasm runtime is
+# built by `pnpm build:native` (cmake -> runtime/CMakeLists.txt), which links
+# those archives plus libem_x11.a.
 #
 # Live targets (per setup.sh):
 #   tcldideprep    download Tcl source (no source patch)
@@ -40,7 +40,9 @@ tcldideprep:
 	mkdir -p ignored-area/tarballs ignored-area/third-party/tcl
 	wget -nc -P ignored-area/tarballs http://prdownloads.sourceforge.net/tcl/tcl-core$(TCLVERSION)-src.tar.gz
 	tar -C ignored-area/third-party/tcl --strip-components=1 -xf ignored-area/tarballs/tcl-core$(TCLVERSION)-src.tar.gz
-	cd ignored-area/third-party/tcl/unix && autoconf
+	# No autoconf step: the release tarball ships unix/configure already
+	# generated. Regenerating it would only matter when editing
+	# unix/configure.in, which this tree does not do.
 
 config:
 	mkdir -p $(INSTALLDIR)
@@ -92,7 +94,7 @@ tkprep:
 	mkdir -p ignored-area/tarballs ignored-area/third-party/tk
 	wget -nc -P ignored-area/tarballs http://prdownloads.sourceforge.net/tcl/tk$(TKVERSION)-src.tar.gz
 	tar -C ignored-area/third-party/tk --strip-components=1 -xf ignored-area/tarballs/tk$(TKVERSION)-src.tar.gz
-	cd ignored-area/third-party/tk/unix && autoconf
+	# Same as Tcl: unix/configure comes from the tarball.
 
 tkconfig:
 	@test -d "$(EM_X11_INCLUDES)/X11" || \

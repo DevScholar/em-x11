@@ -33,7 +33,7 @@ TKVERSION=${TKVERSION:-8.6.15}
 # Prerequisite check
 # ---------------------------------------------------------------------------
 missing=()
-for cmd in emcc make autoconf wget; do
+for cmd in emcc make wget; do
     command -v "$cmd" &>/dev/null || missing+=("$cmd")
 done
 
@@ -41,7 +41,6 @@ if [ ${#missing[@]} -gt 0 ]; then
     echo "ERROR: missing required tools: ${missing[*]}"
     echo "  emcc     — Emscripten SDK (source emsdk_env.sh first)"
     echo "  make     — GNU make"
-    echo "  autoconf — GNU autoconf"
     echo "  wget     — for downloading source tarballs"
     exit 1
 fi

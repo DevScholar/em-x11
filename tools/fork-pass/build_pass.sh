@@ -22,5 +22,5 @@ fi
   -isystem "$GLIBC/usr/include/x86_64-linux-gnu" \
   -I"$ROOT/include" \
   -fuse-ld="$LINKER" -nostdlib \
-  "$HERE/hwjs_coroutinize_pass.cpp" \
-  -o "$HERE/hwjs_coroutinize.so"
+  "$HERE/forkable_coroutinize_pass.cpp" \
+  -o "$HERE/forkable_coroutinize.so"

@@ -1,10 +1,10 @@
 typedef int (*Operation)(int);
 
-extern void hwjs_suspend(void);
+extern void forkable_suspend(void);
 
 static int table_leaf(int value) {
   int doubled = value * 2;
-  hwjs_suspend();
+  forkable_suspend();
   return doubled + 1;
 }
 

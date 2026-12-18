@@ -5,20 +5,20 @@ const bytes = await readFile(wasmPath);
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const wasm = instance.exports;
 
-const parentExit = wasm.hwjs_run(10);
-const childExit = wasm.hwjs_kernel_exit(2);
-const grandchildExit = wasm.hwjs_kernel_exit(3);
-const parentFrames = wasm.hwjs_kernel_frames(1);
-const childFrames = wasm.hwjs_kernel_frames(2);
-const grandchildFrames = wasm.hwjs_kernel_frames(3);
-const parentWalk = wasm.hwjs_kernel_walk(1);
-const childWalk = wasm.hwjs_kernel_walk(2);
-const grandchildWalk = wasm.hwjs_kernel_walk(3);
-const privateRegions = wasm.hwjs_kernel_private_regions();
-const privateSize = wasm.hwjs_kernel_private_size();
-const privateOverflow = wasm.hwjs_kernel_debug_overflow();
-const parentDepth = wasm.hwjs_kernel_max_depth(1);
-const childDepth = wasm.hwjs_kernel_max_depth(2);
+const parentExit = wasm.forkable_run(10);
+const childExit = wasm.forkable_kernel_exit(2);
+const grandchildExit = wasm.forkable_kernel_exit(3);
+const parentFrames = wasm.forkable_kernel_frames(1);
+const childFrames = wasm.forkable_kernel_frames(2);
+const grandchildFrames = wasm.forkable_kernel_frames(3);
+const parentWalk = wasm.forkable_kernel_walk(1);
+const childWalk = wasm.forkable_kernel_walk(2);
+const grandchildWalk = wasm.forkable_kernel_walk(3);
+const privateRegions = wasm.forkable_kernel_private_regions();
+const privateSize = wasm.forkable_kernel_private_size();
+const privateOverflow = wasm.forkable_kernel_debug_overflow();
+const parentDepth = wasm.forkable_kernel_max_depth(1);
+const childDepth = wasm.forkable_kernel_max_depth(2);
 
 console.log(`parent exit ${parentExit}`);
 console.log(`child exit ${childExit}`);
@@ -27,7 +27,7 @@ console.log(`frame counts ${parentFrames} ${childFrames} ${grandchildFrames}`);
 console.log(`walk counts ${parentWalk} ${childWalk} ${grandchildWalk}`);
 console.log(`shadow stack depth ${parentDepth} ${childDepth}`);
 console.log(`private regions ${privateRegions} bytes ${privateSize} overflow ${privateOverflow}`);
-console.log(`debug requests ${wasm.hwjs_kernel_debug_requests()} pending ${wasm.hwjs_kernel_debug_pending()}`);
+console.log(`debug requests ${wasm.forkable_kernel_debug_requests()} pending ${wasm.forkable_kernel_debug_pending()}`);
 
 // A shared process_counter would give 23 30 29, because the child would read
 // the value the parent left behind. Separate copies give 23 25 31.

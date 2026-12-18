@@ -28,8 +28,8 @@ export const SubstructureNotifyMask = 1 << 19;
 
 /* XID layout: top 3 bits always 0 (x11protocol.txt §935). We dedicate
  * the low 0x00200000 slot (conn_id=0, 2 M IDs) to Host-owned resources
- * -- root window, default cursor, the weave pixmap -- so no client can
- * ever forge one. Real connections start at conn_id=1. */
+ * -- root window and default cursor -- so no client can ever forge one.
+ * Real connections start at conn_id=1. */
 export const XID_RANGE_BITS = 21;
 export const XID_PER_CONN = 1 << XID_RANGE_BITS;         // 0x00200000
 export const XID_MASK = XID_PER_CONN - 1;                // 0x001FFFFF
@@ -39,7 +39,6 @@ export const XID_MASK = XID_PER_CONN - 1;                // 0x001FFFFF
  * and put a local shadow entry in their EmX11Window table pointing at
  * it -- the Host keeps the authoritative renderer record. */
 export const HOST_ROOT_ID = 0x00000001;
-export const HOST_WEAVE_PIXMAP_ID = 0x00000002;
 
 /* Maximum depth we walk up the parent chain when resolving a window's
  * absolute origin or building a clip stack. X has no formal depth limit,

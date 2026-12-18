@@ -11,8 +11,13 @@
  */
 
 import type { Host } from './index.js';
-import { HOST_ROOT_ID, HOST_WEAVE_PIXMAP_ID } from './constants.js';
+import { HOST_ROOT_ID } from './constants.js';
 import { cursorXidToCss } from './cursor.js';
+
+/** Solid black root background, matching a stock Linux desktop. Kept as
+ *  a named constant so the root fill is distinguishable from arbitrary
+ *  client pixels. */
+const ROOT_BACKGROUND_PIXEL = 0x000000;
 
 export class WindowManager {
   /** override_redirect flag per window (CWOverrideRedirect). True means
@@ -21,35 +26,22 @@ export class WindowManager {
 
   constructor(private readonly host: Host) {}
 
-  /** Create the single root window at Host-owned XID `HOST_ROOT_ID` and
-   *  attach the classic X weave as its background_pixmap. Called once
-   *  from the Host constructor; every client's XOpenDisplay then hands
-   *  back this same XID rather than minting a per-connection root
-   *  (which caused background clicks to hit the last-loaded wasm's
-   *  root in Step 2). The renderer's flat window list still works
-   *  because this root inserts first and stays at the bottom of
-   *  z-order. */
+  /** Create the single root window at Host-owned XID `HOST_ROOT_ID` with
+   *  a solid black background. Called once from the Host constructor;
+   *  every client's XOpenDisplay then hands back this same XID rather
+   *  than minting a per-connection root (which caused background clicks
+   *  to hit the last-loaded wasm's root in Step 2). The renderer's flat
+   *  window list still works because this root inserts first and stays
+   *  at the bottom of z-order. */
   installSharedRoot(): void {
     const w = this.host.canvas.cssWidth;
     const h = this.host.canvas.cssHeight;
-    this.host.renderer.addWindow(HOST_ROOT_ID, 0, 0, 0, w, h, 0, 0, 'pixel', 0xFFFFFF);
+    this.host.renderer.addWindow(
+      HOST_ROOT_ID, 0, 0, 0, w, h, 0, 0,
+      'pixel', ROOT_BACKGROUND_PIXEL,
+    );
     this.host.renderer.mapWindow(HOST_ROOT_ID);
     this.host.connection.bindWindowToConn(HOST_ROOT_ID, 0); // conn_id=0 = Host
-
-    /* Weave: 2×2 OffscreenCanvas, pure black + pure white on the
-     * diagonal. Historically this dithered to gray on CRTs at the
-     * period's DPI. */
-    const weave = new OffscreenCanvas(2, 2);
-    const wctx = weave.getContext('2d');
-    if (wctx) {
-      wctx.fillStyle = '#000';
-      wctx.fillRect(0, 0, 2, 2);
-      wctx.fillStyle = '#FFF';
-      wctx.fillRect(0, 0, 1, 1);
-      wctx.fillRect(1, 1, 1, 1);
-    }
-    this.host.gc.installHostPixmap(HOST_WEAVE_PIXMAP_ID, weave, wctx!, 2, 2, 24);
-    this.host.renderer.setWindowBackgroundPixmap(HOST_ROOT_ID, HOST_WEAVE_PIXMAP_ID);
   }
 
   /** XID of the one shared root window. Queried by every client's

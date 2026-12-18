@@ -14,7 +14,7 @@ const pageUrl = process.env.DEMO_URL ?? 'http://127.0.0.1:5173/examples/fork-hel
 const debugPort = 9333;
 const outputDirectory = '/tmp/fork-browser';
 
-const expectDrawn = ['parent exit 12', 'child exit 11', 'after jspi sleep'];
+const expectDrawn = ['parent exit 22', 'child exit 21', 'parent action', 'child action'];
 const glueUrl = new URL('../../artifacts/fork-hello/fork-hello.js', pageUrl).href;
 
 function startChrome() {
@@ -126,16 +126,48 @@ async function main() {
 
     await send('Page.navigate', { url: pageUrl });
 
-    let drawn = [];
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      await delay(500);
+    const readDrawn = async () => {
       const result = await send('Runtime.evaluate', {
         expression: 'JSON.stringify(globalThis.__forkHelloText ?? [])',
         returnByValue: true,
       });
-      drawn = JSON.parse(result.result.value ?? '[]');
-      if (drawn.some((text) => text.includes('parent exit'))) break;
+      return JSON.parse(result.result.value ?? '[]');
+    };
+    const waitFor = async (needle, attempts = 60) => {
+      let drawn = [];
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        await delay(500);
+        drawn = await readDrawn();
+        if (drawn.some((text) => text.includes(needle))) return drawn;
+      }
+      return drawn;
+    };
+    const click = async (x, y) => {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', {
+          type,
+          x,
+          y,
+          button: 'left',
+          buttons: type === 'mousePressed' ? 1 : 0,
+          clickCount: 1,
+        });
+        await delay(60);
+      }
+    };
+
+    let drawn = await waitFor('click the button once per process');
+    if (!drawn.some((text) => text.includes('click the button'))) {
+      console.log('FAIL the demo window never appeared');
+      process.exitCode = 1;
+      return;
     }
+
+    await click(200, 150);
+    drawn = await waitFor('parent action');
+    await click(340, 190);
+    drawn = await waitFor('child action');
+    drawn = await waitFor('parent exit', 80);
 
     const screenshot = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${outputDirectory}/fork-hello.png`, Buffer.from(screenshot.data, 'base64'));
@@ -153,7 +185,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log('PASS fork frames and JSPI shared one module in the browser');
+    console.log('PASS both processes ran the button action inside their own kernel turn');
   } finally {
     socket?.close();
     chrome.kill('SIGKILL');

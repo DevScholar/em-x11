@@ -43,7 +43,7 @@ COMMON=(
 
 "$EMCC" "${COMMON[@]}" \
   -sJSPI=1 \
-  -sJSPI_EXPORTS='probe_wait,probe_dialog,em_x11_wait_for_window_gone' \
+  -sJSPI_EXPORTS='probe_wait,probe_dialog,probe_wait_window_budgeted,em_x11_wait_for_window_gone' \
   -o "$HERE/probe-jspi.js"
 
 "$EMCC" "${COMMON[@]}" \

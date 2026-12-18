@@ -35,12 +35,33 @@ static int window_is_gone(void* context) {
   return em_x11_window_find(wait->display, wait->window) == NULL;
 }
 
+/* Shared implementation. The extra service and budget let a caller that
+ * owns an event dispatcher service up to that many queued events between
+ * probes, so a nested loop stays responsive under a timer flood. The
+ * host-facing entry passes no service, because the client loop owns
+ * dispatch and a host stack must not steal its events. */
+EmX11WaitStatus em_x11_wait_for_window(Window window,
+                                       int timeout_ms,
+                                       EmX11WaitService service,
+                                       int event_budget) {
+  WindowGoneContext context = {em_x11_get_display(), window};
+  EmX11WaitSpec spec = {
+    .probe = window_is_gone,
+    .context = &context,
+    .timeout_ms = timeout_ms,
+    .after_yield = em_x11_deliver_pending_signals,
+    .service = service,
+    .event_budget = event_budget,
+  };
+  return em_x11_wait(&spec);
+}
+
 /* Returns 1 when the window is gone, 0 on timeout or when this build
  * cannot suspend (see wait_core.h). timeout_ms of 0 probes once. */
 EMSCRIPTEN_KEEPALIVE
 int em_x11_wait_for_window_gone(Window window, int timeout_ms) {
-  WindowGoneContext context = {em_x11_get_display(), window};
-  EmX11WaitSpec spec = {window_is_gone, &context, timeout_ms,
-                        em_x11_deliver_pending_signals};
-  return em_x11_wait(&spec) == EM_X11_WAIT_READY ? 1 : 0;
+  return em_x11_wait_for_window(window, timeout_ms, NULL, 0) ==
+             EM_X11_WAIT_READY
+           ? 1
+           : 0;
 }

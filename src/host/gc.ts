@@ -41,21 +41,6 @@ export class GcManager {
     return this.pixmaps.get(id)?.canvas ?? null;
   }
 
-  /** Install a pre-built host-owned pixmap (currently just the weave at
-   *  HOST_WEAVE_PIXMAP_ID, set up during installSharedRoot). The
-   *  caller has already done the OffscreenCanvas + ctx + initial fill
-   *  outside the MAX_PIXMAP_EDGE check (the weave is 2x2). */
-  installHostPixmap(
-    id: number,
-    canvas: OffscreenCanvas,
-    ctx: OffscreenCanvasRenderingContext2D,
-    width: number,
-    height: number,
-    depth: number,
-  ): void {
-    this.pixmaps.set(id, { canvas, ctx, width, height, depth });
-  }
-
   /* -- C-side bridge entry points --------------------------------------- */
 
   onInit(_screenWidth: number, _screenHeight: number): void {

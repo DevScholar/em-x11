@@ -20,6 +20,8 @@
 #include <X11/Xlib.h>
 #include <stdbool.h>
 #include <stddef.h>
+
+#include "wait_core.h"
 #include <stdlib.h>
 
 #define EM_X11_WINDOW_INITIAL_CAPACITY 64
@@ -79,8 +81,7 @@ typedef struct EmX11Window {
   unsigned long background_pixel;
   /* Window background_pixmap. None (=0) means "use background_pixel as a
    * solid fill"; any other id is a Pixmap whose content is tiled across
-   * the window (X semantics: tile origin = window's top-left). The
-   * classic X root weave lives here on the root window. */
+   * the window (X semantics: tile origin = window's top-left). */
   Pixmap background_pixmap;
   long event_mask;
   bool mapped;
@@ -337,6 +338,13 @@ int em_x11_pump_step(Display* display);
 /* JS-facing dialog wait (dialog_wait.c). Returns 1 once the window has
  * been destroyed. JS callers await it through emX11.display.waitForDialog. */
 int em_x11_wait_for_window_gone(Window window, int timeout_ms);
+
+/* Same wait with an optional event service, for a caller that owns a
+ * dispatcher. Used by the Tcl notifier and by the wait-core probe. */
+EmX11WaitStatus em_x11_wait_for_window(Window window,
+                                       int timeout_ms,
+                                       EmX11WaitService service,
+                                       int event_budget);
 
 /* Signal delivery at cooperative yield points (signal.c).
  * Called after every emscripten_sleep return to fire any pending

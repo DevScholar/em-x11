@@ -106,6 +106,19 @@ in wasm and pinning the worker.
 | `em_x11_wait_for_window_gone` | JS-facing dialog wait; returns once the window is destroyed (dialog_wait.c) |
 | `em_x11_wait_backend_is_sync` | JS-facing build-mode query |
 
+**Event budget**: a wait may carry an event service. The core calls it
+once per event, at most `event_budget` times (default
+`EM_X11_WAIT_DEFAULT_EVENT_BUDGET`, 8) between two suspensions, then
+probes. The cap lives in the core, so a dispatcher that would happily
+drain a full queue cannot keep the exit condition from being checked, and
+a 0 ms timer flood cannot turn one wakeup into unbounded work. Callers
+without an event dispatcher pass no service and are unaffected. No
+library call site passes one yet, because Xlib does not dispatch; the Tcl
+notifier will. `em_x11_wait_round_count()` and
+`em_x11_wait_max_round_events()` report the last wait's rounds, which is
+what a host needs to log a nested loop that keeps servicing events
+without progress.
+
 `em_x11_wait_for_window_gone` is the only entry a JS caller awaits while
 it suspends, so Emscripten has to wrap it with `WebAssembly.promising`.
 `em_x11_finalize_demo` adds it to `JSPI_EXPORTS` along with whatever the

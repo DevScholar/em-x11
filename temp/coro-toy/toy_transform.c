@@ -1,8 +1,8 @@
-extern void hwjs_suspend(void);
+extern void forkable_suspend(void);
 
 int toy_leaf(int seed) {
   int first = seed + 1;
-  hwjs_suspend();
+  forkable_suspend();
   int second = first * 2;
   return second + first;
 }

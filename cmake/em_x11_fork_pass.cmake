@@ -1,6 +1,6 @@
 # Optional fork pass integration.
 #
-# The hwjs fork pass is a whole module IR transform. It cannot run through
+# The fork pass is a whole module IR transform. It cannot run through
 # -fpass-plugin here, because the demo links static archives that the compile
 # stage never sees. Instead the named sources are compiled to bitcode, linked
 # into one module, transformed, and compiled back to an object that the normal
@@ -14,10 +14,10 @@
 # to the LLVM release that hosts it, so the opt path is a cache variable and
 # not a guess.
 
-option(EM_X11_FORK_PASS "Run the hwjs fork pass over demo sources" OFF)
+option(EM_X11_FORK_PASS "Run the fork pass over demo sources" OFF)
 
 set(EM_X11_FORK_PLUGIN
-    "${CMAKE_SOURCE_DIR}/tools/fork-pass/hwjs_coroutinize.so"
+    "${CMAKE_SOURCE_DIR}/tools/fork-pass/forkable_coroutinize.so"
     CACHE FILEPATH "Pass plugin built by tools/fork-pass/build_pass.sh")
 set(EM_X11_FORK_OPT
     ""
@@ -73,7 +73,7 @@ function(em_x11_add_fork_source target)
         ${commands}
         COMMAND "${llvm_link}" ${bitcodes} -o "${merged}"
         COMMAND "${EM_X11_FORK_OPT}" --load-pass-plugin=${EM_X11_FORK_PLUGIN}
-                --passes=hwjs-coroutinize "${merged}" -o "${transformed}"
+                --passes=forkable-coroutinize "${merged}" -o "${transformed}"
         COMMAND ${CMAKE_C_COMPILER} -c "${transformed}" -o "${object}"
         DEPENDS ${depends}
         COMMENT "Fork pass over ${target}"

@@ -5,10 +5,10 @@ const bytes = await readFile(wasmPath);
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const wasm = instance.exports;
 
-const parentExit = wasm.hwjs_run(0);
-const childExit = wasm.hwjs_kernel_exit(2);
-const privateRegions = wasm.hwjs_kernel_private_regions();
-const privateSize = wasm.hwjs_kernel_private_size();
+const parentExit = wasm.forkable_run(0);
+const childExit = wasm.forkable_kernel_exit(2);
+const privateRegions = wasm.forkable_kernel_private_regions();
+const privateSize = wasm.forkable_kernel_private_size();
 
 console.log(`parent exit ${parentExit}`);
 console.log(`child exit ${childExit}`);

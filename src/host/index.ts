@@ -98,7 +98,7 @@ export class Host implements EmX11Host {
      *   5. InputBridge attaches DOM listeners in its constructor and
      *      reads canvas/renderer state, so it goes last.
      *   6. Finally, WindowManager.installSharedRoot creates the root
-     *      window + weave background.
+     *      window and its solid background.
      */
     this.atom = new AtomManager();
     this.gc = new GcManager(this);

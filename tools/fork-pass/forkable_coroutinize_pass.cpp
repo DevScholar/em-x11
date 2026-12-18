@@ -23,19 +23,39 @@ using namespace llvm;
 
 namespace {
 
-constexpr const char *kSuspendMarker = "hwjs_suspend";
-constexpr const char *kForkMarker = "hwjs_fork";
-constexpr const char *kForkRequest = "hwjs_kernel_request_fork";
-constexpr const char *kForkResult = "hwjs_kernel_fork_result";
-constexpr const char *kFrameRegister = "hwjs_register_frame";
-constexpr const char *kFrameAllocator = "hwjs_alloc";
-constexpr const char *kDriveHelper = "hwjs_drive_frame";
-constexpr const char *kPrivateRegionTable = "hwjs_private_regions";
-constexpr const char *kPrivateRegionCount = "hwjs_private_region_count";
-constexpr const char *kSharedRegionTable = "hwjs_shared_regions";
-constexpr const char *kSharedRegionCount = "hwjs_shared_region_count";
-constexpr const char *kPrivateSection = "hwjs_private";
-constexpr const char *kSharedSection = "hwjs_shared";
+constexpr const char *kSuspendMarker = "forkable_suspend";
+constexpr const char *kForkMarker = "forkable_fork";
+constexpr const char *kWaitMarker = "forkable_waitpid";
+constexpr const char *kExecMarker = "forkable_execve";
+constexpr const char *kExecPathMarker = "forkable_execve_path";
+constexpr const char *kForkRequest = "forkable_kernel_request_fork";
+constexpr const char *kForkResult = "forkable_kernel_fork_result";
+constexpr const char *kWaitRequest = "forkable_kernel_request_wait";
+constexpr const char *kWaitResult = "forkable_kernel_wait_result";
+constexpr const char *kWaitStatus = "forkable_kernel_wait_status";
+constexpr const char *kExecRequest = "forkable_kernel_request_exec";
+constexpr const char *kExecPathRequest = "forkable_kernel_request_exec_path";
+constexpr const char *kPipeRequest = "forkable_kernel_pipe";
+constexpr const char *kDup2Request = "forkable_kernel_dup2";
+constexpr const char *kCloseRequest = "forkable_kernel_close";
+constexpr const char *kReadRequest = "forkable_kernel_request_read";
+constexpr const char *kReadResult = "forkable_kernel_read_result";
+constexpr const char *kWriteRequest = "forkable_kernel_request_write";
+constexpr const char *kWriteResult = "forkable_kernel_write_result";
+constexpr const char *kPollRequest = "forkable_kernel_request_poll";
+constexpr const char *kPollResult = "forkable_kernel_poll_result";
+constexpr const char *kSelectRequest = "forkable_kernel_request_select";
+constexpr const char *kSelectResult = "forkable_kernel_select_result";
+constexpr const char *kFcntlRequest = "forkable_kernel_fcntl";
+constexpr const char *kFrameRegister = "forkable_register_frame";
+constexpr const char *kFrameAllocator = "forkable_alloc";
+constexpr const char *kDriveHelper = "forkable_drive_frame";
+constexpr const char *kPrivateRegionTable = "forkable_private_regions";
+constexpr const char *kPrivateRegionCount = "forkable_private_region_count";
+constexpr const char *kSharedRegionTable = "forkable_shared_regions";
+constexpr const char *kSharedRegionCount = "forkable_shared_region_count";
+constexpr const char *kPrivateSection = "forkable_private";
+constexpr const char *kSharedSection = "forkable_shared";
 constexpr const char *kStackPointer = "__stack_pointer";
 constexpr const char *kCoroutineSuffix = ".coro";
 constexpr unsigned kPromiseAlignment = 4;
@@ -44,13 +64,13 @@ constexpr unsigned kFlagAddressTaken = 2;
 constexpr unsigned kFlagPropagated = 4;
 
 // Whole-module reproduction of the HardwareJS suspension wave. A function that
-// calls the hwjs_suspend marker or a suspendable callee becomes a coroutine.
+// calls the forkable_suspend marker or a suspendable callee becomes a coroutine.
 // Direct callee calls are rewritten as child frames that the caller drives
 // after its own resume. Result and done state live in the coroutine promise,
 // which CoroSplit places inside the frame. The original function is rebuilt as
 // a driver with the original signature so existing callers stay valid.
-struct HwjsCoroutinizePass : PassInfoMixin<HwjsCoroutinizePass> {
-  explicit HwjsCoroutinizePass(bool allowBoundedSites)
+struct ForkableCoroutinizePass : PassInfoMixin<ForkableCoroutinizePass> {
+  explicit ForkableCoroutinizePass(bool allowBoundedSites)
       : allowBounded(allowBoundedSites) {}
 
   PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
@@ -66,7 +86,7 @@ struct HwjsCoroutinizePass : PassInfoMixin<HwjsCoroutinizePass> {
     SmallVector<Function *, 8> order = computeTransformOrder();
     for (Function *function : order) {
       if (!transformFunction(*function)) {
-        errs() << "[hwjs-coro] failed to transform " << function->getName()
+        errs() << "[forkable-coro] failed to transform " << function->getName()
                << "\n";
       }
     }
@@ -76,11 +96,16 @@ struct HwjsCoroutinizePass : PassInfoMixin<HwjsCoroutinizePass> {
       emitDriveHelper();
       lowerRemainingIntrinsics();
     }
-    if (hasForkCall) {
+    // A module that links the kernel needs both tables even when it has no fork
+    // call, because the kernel references them. The second instance is such a
+    // module, it only runs the program the host starts there.
+    Function *kernelRun = module.getFunction("forkable_kernel_run");
+    bool hasKernel = kernelRun != nullptr && !kernelRun->isDeclaration();
+    if (hasForkCall || hasKernel) {
       emitRegionTable(kPrivateRegionTable, kPrivateRegionCount,
-                      "hwjs.private.regions", false);
+                      "forkable.private.regions", false);
       emitRegionTable(kSharedRegionTable, kSharedRegionCount,
-                      "hwjs.private.shared", true);
+                      "forkable.private.shared", true);
     }
     emitSummary();
     return PreservedAnalyses::none();
@@ -92,6 +117,11 @@ private:
   Module *module = nullptr;
   bool allowBounded = false;
   DenseMap<Function *, bool> hasMarkerFunction;
+  DenseMap<Function *, bool> forkFunction;
+  DenseMap<Function *, bool> waitFunction;
+  DenseMap<Function *, bool> execFunction;
+  DenseMap<Function *, bool> execPathFunction;
+  DenseMap<Function *, bool> ioCallFunction;
   DenseMap<Function *, bool> suspendableFunction;
   DenseMap<Function *, bool> addressTakenFunction;
   SmallVector<std::pair<Function *, std::string>, 8> boundedSites;
@@ -114,7 +144,87 @@ private:
 
   static bool isForkCall(const CallBase *call) {
     const Function *callee = call->getCalledFunction();
-    return callee != nullptr && callee->getName() == kForkMarker;
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == kForkMarker || name == "fork";
+  }
+
+  // The marker and the two libc entry points share one lowering. wait has a
+  // single argument and waits for any child, waitpid carries target and flags.
+  static bool isExecCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == kExecMarker;
+  }
+
+  // The second instance form carries a path, an argument vector and an
+  // environment vector. The libc `execve` entry point has the same shape, so it
+  // shares the lowering and the marker stays as the low level name.
+  static bool isExecPathCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == kExecPathMarker || name == "execve";
+  }
+
+  // The pipe and descriptor calls resolve against the kernel table instead of
+  // the libc stub. read and write need a suspend because they can block.
+  static bool isPipeCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "pipe";
+  }
+
+  static bool isDup2Call(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "dup2";
+  }
+
+  static bool isCloseCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "close";
+  }
+
+  static bool isReadCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "read";
+  }
+
+  static bool isWriteCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "write";
+  }
+
+  // poll and select wait on a set of descriptors, so they park the frame the
+  // same way read and write do. fcntl only changes the descriptor table.
+  static bool isPollCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "poll";
+  }
+
+  static bool isSelectCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    return callee != nullptr && callee->getName() == "select";
+  }
+
+  static bool isFcntlCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == "fcntl" || name == "fcntl64";
+  }
+
+  static bool isWaitCall(const CallBase *call) {
+    const Function *callee = call->getCalledFunction();
+    if (callee == nullptr) {
+      return false;
+    }
+    StringRef name = callee->getName();
+    return name == kWaitMarker || name == "waitpid" || name == "wait";
   }
 
   // A JSPI function parks through a suspending import, which unwinds the wasm
@@ -166,6 +276,28 @@ private:
         }
         if (isForkCall(call)) {
           hasForkCall = true;
+          forkFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isExecCall(call)) {
+          execFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isExecPathCall(call)) {
+          execPathFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isPipeCall(call) || isDup2Call(call) || isCloseCall(call) ||
+            isReadCall(call) || isWriteCall(call)) {
+          ioCallFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isPollCall(call) || isSelectCall(call)) {
+          ioCallFunction[&function] = true;
+          suspendableFunction[&function] = true;
+        }
+        if (isWaitCall(call)) {
+          waitFunction[&function] = true;
           suspendableFunction[&function] = true;
         }
         if (isJsPiCall(call)) {
@@ -249,30 +381,31 @@ private:
     return nullptr;
   }
 
-  bool callsJsPi(Function &function) {
-    for (Instruction &instruction : instructions(function)) {
-      auto *call = dyn_cast<CallBase>(&instruction);
-      if (call == nullptr) {
-        continue;
-      }
-      if (Function *callee = call->getCalledFunction()) {
-        if (jsPiFunction.lookup(callee)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   bool validateSuspendableFunctions() {
     for (Function &function : *module) {
       if (function.isDeclaration() || !suspendableFunction.lookup(&function)) {
         continue;
       }
-      if (jsPiFunction.lookup(&function) || callsJsPi(function)) {
+      // A frame function may call a JSPI leaf, and the JSPI suspension then
+      // holds the kernel turn until it resumes. The other direction cannot
+      // work: a JSPI frame has no place to save the callee frame, so a JSPI
+      // function that would need a frame is a stop, not a transform.
+      bool hasFrameMarker = hasMarkerFunction.lookup(&function) ||
+                            forkFunction.lookup(&function) ||
+                            waitFunction.lookup(&function) ||
+                            execFunction.lookup(&function) ||
+                            execPathFunction.lookup(&function) ||
+                            ioCallFunction.lookup(&function);
+      if (hasFrameMarker && jsPiFunction.lookup(&function)) {
         std::string message =
-            "hwjs: function " + function.getName().str() +
+            "forkable: function " + function.getName().str() +
             " mixes frame suspension with JSPI, pick one mechanism";
+        report_fatal_error(Twine(message));
+      }
+      if (!hasFrameMarker && jsPiFunction.lookup(&function)) {
+        std::string message =
+            "forkable: function " + function.getName().str() +
+            " is a JSPI function that would need a copied frame";
         report_fatal_error(Twine(message));
       }
       if (canTransform(function)) {
@@ -280,11 +413,11 @@ private:
       }
       if (!allowBounded) {
         std::string message =
-            "hwjs: function " + function.getName().str() +
+            "forkable: function " + function.getName().str() +
             " must suspend but its shape is not supported";
         report_fatal_error(Twine(message));
       }
-      errs() << "[hwjs-coro] skip " << function.getName()
+      errs() << "[forkable-coro] skip " << function.getName()
              << " shape not supported\n";
       suspendableFunction[&function] = false;
     }
@@ -296,13 +429,13 @@ private:
       return;
     }
     for (auto &site : boundedSites) {
-      errs() << "[hwjs-coro] bounded " << site.first->getName() << " reason "
+      errs() << "[forkable-coro] bounded " << site.first->getName() << " reason "
              << site.second << "\n";
     }
     if (!allowBounded) {
       report_fatal_error(
-          "hwjs: an indirect call may reach a suspendable function. Rebuild "
-          "with hwjs-coroutinize-bounded to run the callee to completion");
+          "forkable: an indirect call may reach a suspendable function. Rebuild "
+          "with forkable-coroutinize-bounded to run the callee to completion");
     }
   }
 
@@ -350,11 +483,11 @@ private:
         pending.erase(pending.begin());
         if (!allowBounded) {
           std::string message =
-              "hwjs: recursive suspendable functions need bounded mode at " +
+              "forkable: recursive suspendable functions need bounded mode at " +
               function->getName().str();
           report_fatal_error(Twine(message));
         }
-        errs() << "[hwjs-coro] cycle at " << function->getName()
+        errs() << "[forkable-coro] cycle at " << function->getName()
                << ", callee calls stay bounded\n";
         scheduled.insert(function);
         order.push_back(function);
@@ -414,7 +547,7 @@ private:
     BasicBlock &entry = coroutine->getEntryBlock();
     IRBuilder<> prologueBuilder(&*entry.getFirstInsertionPt());
     AllocaInst *promise =
-        prologueBuilder.CreateAlloca(promiseType, nullptr, "hwjs.promise");
+        prologueBuilder.CreateAlloca(promiseType, nullptr, "forkable.promise");
     promise->setAlignment(Align(kPromiseAlignment));
     prologueBuilder.CreateStore(
         prologueBuilder.getInt32(0),
@@ -446,6 +579,17 @@ private:
 
     SmallVector<CallInst *, 16> markerCalls;
     SmallVector<CallInst *, 16> forkCalls;
+    SmallVector<CallInst *, 16> waitCalls;
+    SmallVector<CallInst *, 16> execCalls;
+    SmallVector<CallInst *, 16> execPathCalls;
+    SmallVector<CallInst *, 16> pipeCalls;
+    SmallVector<CallInst *, 16> dup2Calls;
+    SmallVector<CallInst *, 16> closeCalls;
+    SmallVector<CallInst *, 16> readCalls;
+    SmallVector<CallInst *, 16> writeCalls;
+    SmallVector<CallInst *, 16> pollCalls;
+    SmallVector<CallInst *, 16> selectCalls;
+    SmallVector<CallInst *, 16> fcntlCalls;
     SmallVector<CallInst *, 16> calleeCalls;
     for (Instruction &instruction : instructions(*coroutine)) {
       auto *call = dyn_cast<CallInst>(&instruction);
@@ -458,6 +602,50 @@ private:
       }
       if (isForkCall(call)) {
         forkCalls.push_back(call);
+        continue;
+      }
+      if (isWaitCall(call)) {
+        waitCalls.push_back(call);
+        continue;
+      }
+      if (isExecCall(call)) {
+        execCalls.push_back(call);
+        continue;
+      }
+      if (isExecPathCall(call)) {
+        execPathCalls.push_back(call);
+        continue;
+      }
+      if (isPipeCall(call)) {
+        pipeCalls.push_back(call);
+        continue;
+      }
+      if (isDup2Call(call)) {
+        dup2Calls.push_back(call);
+        continue;
+      }
+      if (isCloseCall(call)) {
+        closeCalls.push_back(call);
+        continue;
+      }
+      if (isReadCall(call)) {
+        readCalls.push_back(call);
+        continue;
+      }
+      if (isWriteCall(call)) {
+        writeCalls.push_back(call);
+        continue;
+      }
+      if (isPollCall(call)) {
+        pollCalls.push_back(call);
+        continue;
+      }
+      if (isSelectCall(call)) {
+        selectCalls.push_back(call);
+        continue;
+      }
+      if (isFcntlCall(call)) {
+        fcntlCalls.push_back(call);
         continue;
       }
       Function *callee = call->getCalledFunction();
@@ -478,6 +666,47 @@ private:
     for (CallInst *forkCall : forkCalls) {
       insertForkSuspend(forkCall, handle, coroSave, coroSuspend, exitBlock);
     }
+    for (CallInst *waitCall : waitCalls) {
+      insertWaitSuspend(waitCall, handle, coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *execCall : execCalls) {
+      insertExecSuspend(execCall, kExecRequest, {execCall->getArgOperand(0)},
+                        handle, coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *execCall : execPathCalls) {
+      insertExecSuspend(execCall, kExecPathRequest,
+                        {execCall->getArgOperand(0), execCall->getArgOperand(1),
+                         execCall->getArgOperand(2)},
+                        handle, coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *pipeCall : pipeCalls) {
+      replaceWithKernelCall(pipeCall, kPipeRequest);
+    }
+    for (CallInst *dup2Call : dup2Calls) {
+      replaceWithKernelCall(dup2Call, kDup2Request);
+    }
+    for (CallInst *closeCall : closeCalls) {
+      replaceWithKernelCall(closeCall, kCloseRequest);
+    }
+    for (CallInst *readCall : readCalls) {
+      insertIoRequestSuspend(readCall, kReadRequest, kReadResult, handle,
+                             coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *writeCall : writeCalls) {
+      insertIoRequestSuspend(writeCall, kWriteRequest, kWriteResult, handle,
+                             coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *pollCall : pollCalls) {
+      insertIoRequestSuspend(pollCall, kPollRequest, kPollResult, handle,
+                             coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *selectCall : selectCalls) {
+      insertIoRequestSuspend(selectCall, kSelectRequest, kSelectResult, handle,
+                             coroSave, coroSuspend, exitBlock);
+    }
+    for (CallInst *fcntlCall : fcntlCalls) {
+      replaceFcntlCall(fcntlCall);
+    }
     for (CallInst *markerCall : markerCalls) {
       insertMarkerSuspend(markerCall, handle, coroSave, coroSuspend, exitBlock);
     }
@@ -496,7 +725,7 @@ private:
     GlobalVariable *keepAlive =
         new GlobalVariable(*module, pointerType, false,
                            GlobalValue::InternalLinkage, coroutine,
-                           "hwjs.split.keep." + baseName);
+                           "forkable.split.keep." + baseName);
     runCoroutinePipeline();
     keepAlive->eraseFromParent();
 
@@ -504,7 +733,7 @@ private:
       return false;
     }
     transformedFunctions.push_back(&function);
-    errs() << "[hwjs-coro] prepared " << baseName << "\n";
+    errs() << "[forkable-coro] prepared " << baseName << "\n";
     return true;
   }
 
@@ -548,6 +777,154 @@ private:
     Value *pid = continuationBuilder.CreateCall(forkResult, {});
     forkCall->replaceAllUsesWith(pid);
     forkCall->eraseFromParent();
+  }
+
+  // An exec never returns to the caller. The frame parks, the kernel either
+  // replaces the whole image with the pristine one or hands the turn to a
+  // second instance, and the new program starts elsewhere. The continuation
+  // below is unreachable and keeps a placeholder value.
+  void insertExecSuspend(CallInst *execCall, StringRef requestName,
+                         ArrayRef<Value *> arguments, Value *handle,
+                         Function *coroSave, Function *coroSuspend,
+                         BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    BasicBlock *block = execCall->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(execCall, "exec.entry");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    SmallVector<Type *, 4> argumentTypes;
+    for (Value *argument : arguments) {
+      argumentTypes.push_back(argument->getType());
+    }
+    FunctionType *requestType = FunctionType::get(
+        Type::getVoidTy(context), argumentTypes, false);
+    FunctionCallee request =
+        module->getOrInsertFunction(requestName, requestType);
+    builder.CreateCall(request, arguments);
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    Value *placeholder = ConstantInt::get(execCall->getType(), -1);
+    execCall->replaceAllUsesWith(placeholder);
+    execCall->eraseFromParent();
+  }
+
+  // pipe, dup2 and close only change the kernel descriptor table, so the call
+  // can be retargeted without a suspend. The kernel writes through the pointer
+  // while this process image is active.
+  void replaceWithKernelCall(CallInst *call, StringRef name) {
+    IRBuilder<> builder(call);
+    SmallVector<Value *, 4> arguments(call->args());
+    FunctionCallee replacement =
+        module->getOrInsertFunction(name, call->getFunctionType());
+    CallInst *kernelCall = builder.CreateCall(replacement, arguments);
+    kernelCall->setCallingConv(call->getCallingConv());
+    call->replaceAllUsesWith(kernelCall);
+    call->eraseFromParent();
+  }
+
+  // fcntl is variadic, so the kernel call is built with a fixed three argument
+  // signature. The two argument form passes a zero third argument.
+  void replaceFcntlCall(CallInst *call) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    IRBuilder<> builder(call);
+    Value *descriptor = call->getArgOperand(0);
+    Value *command = call->getArgOperand(1);
+    Value *argument = call->arg_size() > 2 ? call->getArgOperand(2)
+                                          : ConstantInt::get(int32Type, 0);
+    FunctionType *requestType =
+        FunctionType::get(int32Type, {int32Type, int32Type, int32Type}, false);
+    FunctionCallee replacement =
+        module->getOrInsertFunction(kFcntlRequest, requestType);
+    CallInst *kernelCall =
+        builder.CreateCall(replacement, {descriptor, command, argument});
+    call->replaceAllUsesWith(kernelCall);
+    call->eraseFromParent();
+  }
+
+  // read and write may block, so they park the frame and read the byte count
+  // from the kernel after the resume.
+  void insertIoRequestSuspend(CallInst *ioCall, StringRef requestName,
+                              StringRef resultName, Value *handle,
+                              Function *coroSave, Function *coroSuspend,
+                              BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    Type *int32Type = Type::getInt32Ty(context);
+    BasicBlock *block = ioCall->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(ioCall, "io.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    SmallVector<Type *, 4> argumentTypes;
+    SmallVector<Value *, 4> arguments(ioCall->args());
+    for (Value *argument : arguments) {
+      argumentTypes.push_back(argument->getType());
+    }
+    FunctionType *requestType = FunctionType::get(
+        Type::getVoidTy(context), argumentTypes, false);
+    FunctionCallee request =
+        module->getOrInsertFunction(requestName, requestType);
+    builder.CreateCall(request, arguments);
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(ioCall);
+    FunctionCallee result = module->getOrInsertFunction(resultName, int32Type);
+    Value *byteCount = continuationBuilder.CreateCall(result, {});
+    ioCall->replaceAllUsesWith(byteCount);
+    ioCall->eraseFromParent();
+  }
+
+  void insertWaitSuspend(CallInst *waitCall, Value *handle,
+                         Function *coroSave, Function *coroSuspend,
+                         BasicBlock *exitBlock) {
+    LLVMContext &context = module->getContext();
+    BasicBlock *block = waitCall->getParent();
+    BasicBlock *continuation = block->splitBasicBlock(waitCall, "wait.resume");
+    block->getTerminator()->eraseFromParent();
+
+    IRBuilder<> builder(block);
+    Type *int32Type = Type::getInt32Ty(context);
+    Type *pointerType = PointerType::get(context, 0);
+    Value *target;
+    Value *statusPointer;
+    Value *options;
+    if (waitCall->arg_size() == 3) {
+      target = waitCall->getArgOperand(0);
+      statusPointer = waitCall->getArgOperand(1);
+      options = waitCall->getArgOperand(2);
+    } else {
+      target = ConstantInt::get(int32Type, -1);
+      statusPointer = waitCall->getArgOperand(0);
+      options = ConstantInt::get(int32Type, 0);
+    }
+    FunctionCallee request =
+        module->getOrInsertFunction(kWaitRequest, Type::getVoidTy(context),
+                                    int32Type, pointerType, int32Type);
+    builder.CreateCall(request, {target, statusPointer, options});
+    Value *saveToken = builder.CreateCall(coroSave, {handle});
+    Value *state = builder.CreateCall(coroSuspend, {saveToken, builder.getFalse()});
+    SwitchInst *suspendSwitch = builder.CreateSwitch(state, exitBlock, 2);
+    suspendSwitch->addCase(builder.getInt8(0), continuation);
+    suspendSwitch->addCase(builder.getInt8(1), exitBlock);
+
+    IRBuilder<> continuationBuilder(waitCall);
+    FunctionCallee waitResult =
+        module->getOrInsertFunction(kWaitResult, waitCall->getType());
+    Value *pid = continuationBuilder.CreateCall(waitResult, {});
+    FunctionCallee waitStatus = module->getOrInsertFunction(
+        kWaitStatus, Type::getVoidTy(context), pointerType);
+    continuationBuilder.CreateCall(waitStatus, {statusPointer});
+    waitCall->replaceAllUsesWith(pid);
+    waitCall->eraseFromParent();
   }
 
   void insertCalleeTrampoline(CallInst *call, Function *coroutine,
@@ -634,7 +1011,7 @@ private:
     BasicBlock *returnBlock =
         BasicBlock::Create(context, "coro.return", coroutine);
     PHINode *resultPhi = PHINode::Create(
-        int32Type, returns.size(), "hwjs.result", returnBlock);
+        int32Type, returns.size(), "forkable.result", returnBlock);
     for (ReturnInst *returnInst : returns) {
       Value *value = returnInst->getReturnValue();
       if (value == nullptr || !value->getType()->isIntegerTy(32)) {
@@ -665,7 +1042,7 @@ private:
     Type *int32Type = Type::getInt32Ty(context);
 
     if (module->getFunction(coroutine->getName().str() + ".resume") == nullptr) {
-      errs() << "[hwjs-coro] missing resume for " << coroutine->getName()
+      errs() << "[forkable-coro] missing resume for " << coroutine->getName()
              << "\n";
       return false;
     }
@@ -682,7 +1059,7 @@ private:
     Value *result = builder.CreateCall(drive, {handle});
     builder.CreateRet(result);
 
-    errs() << "[hwjs-coro] driver " << function.getName() << "\n";
+    errs() << "[forkable-coro] driver " << function.getName() << "\n";
     return true;
   }
 
@@ -723,11 +1100,11 @@ private:
     Function *coroPromise = getIntrinsic(Intrinsic::coro_promise);
     Function *coroResume = getIntrinsic(Intrinsic::coro_resume);
 
-    Function *promiseFunction = module->getFunction("hwjs_frame_promise");
+    Function *promiseFunction = module->getFunction("forkable_frame_promise");
     if (promiseFunction == nullptr) {
       promiseFunction = Function::Create(
           FunctionType::get(pointerType, {pointerType}, false),
-          GlobalValue::ExternalLinkage, "hwjs_frame_promise", module);
+          GlobalValue::ExternalLinkage, "forkable_frame_promise", module);
     }
     if (promiseFunction->isDeclaration()) {
       promiseFunction->getArg(0)->setName("frame");
@@ -739,11 +1116,11 @@ private:
       builder.CreateRet(promise);
     }
 
-    Function *resumeFunction = module->getFunction("hwjs_frame_resume");
+    Function *resumeFunction = module->getFunction("forkable_frame_resume");
     if (resumeFunction == nullptr) {
       resumeFunction = Function::Create(
           FunctionType::get(Type::getVoidTy(context), {pointerType}, false),
-          GlobalValue::ExternalLinkage, "hwjs_frame_resume", module);
+          GlobalValue::ExternalLinkage, "forkable_frame_resume", module);
     }
     if (resumeFunction->isDeclaration()) {
       resumeFunction->getArg(0)->setName("frame");
@@ -756,7 +1133,7 @@ private:
     const struct {
       const char *name;
       unsigned field;
-    } accessors[] = {{"hwjs_frame_done", 0}, {"hwjs_frame_result", 1}};
+    } accessors[] = {{"forkable_frame_done", 0}, {"forkable_frame_result", 1}};
     for (const auto &accessor : accessors) {
       Function *accessorFunction = module->getFunction(accessor.name);
       if (accessorFunction == nullptr) {
@@ -776,11 +1153,11 @@ private:
       builder.CreateRet(builder.CreateLoad(int32Type, slot));
     }
 
-    Function *childFunction = module->getFunction("hwjs_frame_child");
+    Function *childFunction = module->getFunction("forkable_frame_child");
     if (childFunction == nullptr) {
       childFunction = Function::Create(
           FunctionType::get(pointerType, {pointerType}, false),
-          GlobalValue::ExternalLinkage, "hwjs_frame_child", module);
+          GlobalValue::ExternalLinkage, "forkable_frame_child", module);
     }
     if (childFunction->isDeclaration()) {
       childFunction->getArg(0)->setName("frame");
@@ -812,10 +1189,10 @@ private:
     if (!drive->isDeclaration()) {
       return;
     }
-    Function *doneFunction = module->getFunction("hwjs_frame_done");
-    Function *resultFunction = module->getFunction("hwjs_frame_result");
-    Function *childFunction = module->getFunction("hwjs_frame_child");
-    Function *resumeFunction = module->getFunction("hwjs_frame_resume");
+    Function *doneFunction = module->getFunction("forkable_frame_done");
+    Function *resultFunction = module->getFunction("forkable_frame_result");
+    Function *childFunction = module->getFunction("forkable_frame_child");
+    Function *resumeFunction = module->getFunction("forkable_frame_resume");
     if (doneFunction == nullptr || resultFunction == nullptr ||
         childFunction == nullptr || resumeFunction == nullptr) {
       return;
@@ -860,7 +1237,7 @@ private:
   // Every mutable global outside the kernel belongs to one process. The kernel
   // copies those bytes at a fork and at every image switch, so the linker
   // resolves their addresses into a descriptor table the kernel can walk.
-  // Shared state is either constant, explicitly sectioned as hwjs_shared, or
+  // Shared state is either constant, explicitly sectioned as forkable_shared, or
   // the stack pointer, which must stay one value for every process.
   static bool isPrivateGlobal(const GlobalVariable &global) {
     if (global.isDeclaration() || global.isConstant() ||
@@ -933,7 +1310,7 @@ private:
 
     addUsedGlobals({table, tablePointer, count});
 
-    errs() << "[hwjs-coro] " << tableName << " " << entries.size()
+    errs() << "[forkable-coro] " << tableName << " " << entries.size()
            << " regions\n";
   }
 
@@ -945,7 +1322,7 @@ private:
 
     Function *anchor =
         Function::Create(FunctionType::get(pointerType, false),
-                         GlobalValue::InternalLinkage, "hwjs.lower.anchor",
+                         GlobalValue::InternalLinkage, "forkable.lower.anchor",
                          module);
     anchor->addFnAttr(Attribute::PresplitCoroutine);
     BasicBlock *entry = BasicBlock::Create(context, "entry", anchor);
@@ -1033,7 +1410,7 @@ private:
     SmallVector<Constant *, 8> tableEntries;
     SmallVector<Constant *, 8> flagEntries;
     NamedMDNode *namedMetadata =
-        module->getOrInsertNamedMetadata("hwjs.suspendable");
+        module->getOrInsertNamedMetadata("forkable.suspendable");
     for (Function *function : transformedFunctions) {
       tableEntries.push_back(function);
       unsigned flags = 0;
@@ -1054,20 +1431,20 @@ private:
     auto *table = new GlobalVariable(*module, tableType, true,
                                      GlobalValue::ExternalLinkage,
                                      ConstantArray::get(tableType, tableEntries),
-                                     "hwjs_suspendable_table");
+                                     "forkable_suspendable_table");
     ArrayType *flagType = ArrayType::get(int32Type, flagEntries.size());
     auto *flags = new GlobalVariable(*module, flagType, true,
                                      GlobalValue::ExternalLinkage,
                                      ConstantArray::get(flagType, flagEntries),
-                                     "hwjs_suspendable_flags");
+                                     "forkable_suspendable_flags");
     auto *count = new GlobalVariable(
         *module, int32Type, true, GlobalValue::ExternalLinkage,
         ConstantInt::get(int32Type, tableEntries.size()),
-        "hwjs_suspendable_count");
+        "forkable_suspendable_count");
 
     addUsedGlobals({table, flags, count});
 
-    errs() << "[hwjs-coro] summary " << tableEntries.size()
+    errs() << "[forkable-coro] summary " << tableEntries.size()
            << " suspendable functions " << jsPiFunction.size()
            << " jspi functions\n";
   }
@@ -1077,17 +1454,17 @@ private:
 
 extern "C" __attribute__((visibility("default"))) PassPluginLibraryInfo
 llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "HwjsCoroutinize", "0.2.0",
+  return {LLVM_PLUGIN_API_VERSION, "ForkableCoroutinize", "0.2.0",
           [](PassBuilder &passBuilder) {
             passBuilder.registerPipelineParsingCallback(
                 [](StringRef name, ModulePassManager &modulePassManager,
                    ArrayRef<PassBuilder::PipelineElement>) {
-                  if (name == "hwjs-coroutinize") {
-                    modulePassManager.addPass(HwjsCoroutinizePass(false));
+                  if (name == "forkable-coroutinize") {
+                    modulePassManager.addPass(ForkableCoroutinizePass(false));
                     return true;
                   }
-                  if (name == "hwjs-coroutinize-bounded") {
-                    modulePassManager.addPass(HwjsCoroutinizePass(true));
+                  if (name == "forkable-coroutinize-bounded") {
+                    modulePassManager.addPass(ForkableCoroutinizePass(true));
                     return true;
                   }
                   return false;

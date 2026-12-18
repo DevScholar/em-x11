@@ -243,8 +243,8 @@ Display* XOpenDisplay(const char* display_name) {
 
   /* Root window is Host-owned since Step 3a. Every client's XOpenDisplay
    * asks the Host for the shared root XID and installs a local shadow
-   * in its EmX11Window table -- the authoritative record (and the weave
-   * pixmap hanging off it) lives in the JS compositor. We do NOT call
+   * in its EmX11Window table -- the authoritative record (and its solid
+   * background) lives in the JS compositor. We do NOT call
    * em_x11_js_window_create for root: the Host already has the entry
    * and a second window_create for the same XID would either clobber
    * state or put two compositor rows in conflict. */
@@ -256,7 +256,7 @@ Display* XOpenDisplay(const char* display_name) {
   root->y = 0;
   root->width = screen_w;
   root->height = screen_h;
-  root->background_pixel = 0x00FFFFFFUL;
+  root->background_pixel = 0x00000000UL;
   root->mapped = true;
   g_display.screen0.root = root_xid;
 

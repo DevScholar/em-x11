@@ -302,8 +302,8 @@ export function setWindowBackgroundPixmap(r: RendererState, id: number, pmId: nu
     w.bgType = 'pixel';
   }
   /* Repaint sync if the window is currently visible: shared-root
-   * setup calls this AFTER mapWindow(root), so we need the weave
-   * to land without waiting for some external trigger. */
+   * setup calls this AFTER mapWindow(root), so we need the root
+   * background to land without waiting for some external trigger. */
   if (w.mapped) paintWindowSubtree(r, w);
 }
 

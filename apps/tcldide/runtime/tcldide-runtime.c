@@ -19,6 +19,7 @@
 #include <tcl.h>
 #ifdef WITH_TK
 #include <tk.h>
+#include "wait_core.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,32 @@ static Tcl_Interp *g_interp     = NULL;
 static char       *g_result     = NULL;  /* malloc'd; raw UTF-8 for JS */
 static char       *g_var_result = NULL;  /* malloc'd; raw UTF-8 for JS (get/set) */
 static Tcl_Encoding g_utf8_enc  = NULL;
+
+#ifdef WITH_TK
+/* Every place this runtime pumps Tcl events uses one budget, so a
+ * runaway `after 0` chain costs a bounded slice of work per animation
+ * frame instead of the whole frame. The wait core caps its own rounds
+ * again while it suspends, which is what keeps a nested loop able to
+ * observe its exit condition. */
+#define TCLDIDE_BATCH_EVENTS 128
+
+static unsigned int g_pump_ticks;
+static unsigned int g_pump_refusals;
+static unsigned int g_pump_events;
+static unsigned int g_pump_max_batch;
+
+static int drain_tcl_events(int budget) {
+    int handled = 0;
+    while (handled < budget && Tcl_DoOneEvent(TCL_ALL_EVENTS | TCL_DONT_WAIT))
+        handled++;
+    if (handled > 0) {
+        g_pump_events += (unsigned int)handled;
+        if ((unsigned int)handled > g_pump_max_batch)
+            g_pump_max_batch = (unsigned int)handled;
+    }
+    return handled;
+}
+#endif
 
 /* Tk 8.6 (TCL_UTF_MAX=3) stores emoji internally as CESU-8 surrogate
  * pairs (6 bytes/emoji). Stock `wish file.tcl` gets there because the
@@ -104,10 +131,20 @@ static int eval_impl(const char *code) {
     /* Drain idle/expose handlers right away so widget realize/map paints
      * before the next rAF tick. Without this, a `pack [button .b ...]`
      * wouldn't appear on screen for up to 16ms. Same budget as the rAF
-     * tick to cap runaway `after 0` chains. */
+     * tick to cap runaway `after 0` chains.
+     *
+     * A re-entrant evaluation -- an `after` handler, a widget command --
+     * runs inside whatever nested loop called it. Draining there would
+     * take events away from the loop that owns the wasm stack, so the
+     * drain only runs while no blocking wait is on it. */
+#ifdef WITH_TK
+    if (!em_x11_loop_is_blocking())
+        drain_tcl_events(TCLDIDE_BATCH_EVENTS);
+#else
     for (int i = 0; i < 256; i++) {
         if (!Tcl_DoOneEvent(TCL_ALL_EVENTS | TCL_DONT_WAIT)) break;
     }
+#endif
 
     if (rc == TCL_OK) {
         set_result(Tcl_GetStringResult(g_interp));
@@ -218,31 +255,45 @@ void tcldide_push_key_text(const char *utf8) {
 #endif
 
 /* rAF-driven event pump. emscripten_set_main_loop calls this each
- * animation frame. We drain all pending Tcl events (X11, timer, idle)
- * then return so the browser stays responsive. A budget of 256 events
- * caps runaway `after 0` chains; normal widget realize/map rounds are
- * well within that.
+ * animation frame. We drain a bounded batch of pending Tcl events (X11,
+ * timer, idle) then return so the browser stays responsive.
  *
- * When poll() is blocked in emscripten_sleep (inner event loop in
- * tkwait/vwait), this tick must NOT process events — the inner loop
- * is waiting for specific events and would miss them if we consume
- * them here. em_x11_is_blocking_in_poll gates this tick.
+ * The drain runs under an outer loop frame. That frame is what stops
+ * this pump from stealing events: while tkwait, vwait or tk_messageBox
+ * is suspended in the wait core, a blocking frame is on the loop stack
+ * and the core refuses the outer frame, so the dialog keeps the
+ * ButtonPress it is waiting for. Refusals are counted rather than
+ * silent, so a host can tell "no events" from "not allowed to pump".
  *
- * Tcl uses its default Unix notifier (tclUnixNotfy.c) which calls
- * select() on the X11 display fd. Our poll.c override handles
- * yielding to the browser when the event queue is empty, so this
- * tick is lightweight — it only processes events that are already
- * queued. */
+ * Tcl uses its default UNIX notifier (tclUnixNotfy.c), whose select()
+ * lands in em-x11's poll.c override and therefore in the same wait
+ * core. That is the notifier integration point: one place suspends,
+ * one stack decides who owns the event stream. */
 #ifdef WITH_TK
-extern int em_x11_is_blocking_in_poll(void);
-
 void tick(void) {
     if (!g_interp) return;
-    if (em_x11_is_blocking_in_poll()) return;
-    for (int i = 0; i < 256; i++) {
-        if (!Tcl_DoOneEvent(TCL_ALL_EVENTS | TCL_DONT_WAIT)) break;
+    g_pump_ticks++;
+    if (!em_x11_loop_enter(EM_X11_LOOP_OUTER)) {
+        g_pump_refusals++;
+        return;
     }
+    drain_tcl_events(TCLDIDE_BATCH_EVENTS);
+    em_x11_loop_leave();
 }
+
+/* Pump statistics for tests and host diagnostics. All four are totals
+ * since startup; max_batch is the largest single drain. */
+EMSCRIPTEN_KEEPALIVE
+unsigned int tcldide_pump_ticks(void) { return g_pump_ticks; }
+
+EMSCRIPTEN_KEEPALIVE
+unsigned int tcldide_pump_refusals(void) { return g_pump_refusals; }
+
+EMSCRIPTEN_KEEPALIVE
+unsigned int tcldide_pump_events(void) { return g_pump_events; }
+
+EMSCRIPTEN_KEEPALIVE
+unsigned int tcldide_pump_max_batch(void) { return g_pump_max_batch; }
 #endif
 
 int main(int argc, char **argv) {
@@ -295,9 +346,7 @@ int main(int argc, char **argv) {
     /* Drain pending events (MapNotify, Expose) without blocking so Tk's
      * main window is realised before the first user eval. The rAF tick
      * will keep driving events thereafter. */
-    for (int i = 0; i < 256; i++) {
-        if (!Tcl_DoOneEvent(TCL_ALL_EVENTS | TCL_DONT_WAIT)) break;
-    }
+    drain_tcl_events(TCLDIDE_BATCH_EVENTS);
     set_result("");
 
     /* emscripten_set_main_loop schedules tick() at rAF rate and returns.

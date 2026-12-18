@@ -142,6 +142,12 @@ export class TextInputOverlay {
       }
       return;
     }
+    /* No local DOM surface: a Worker Host, or a headless surface used for
+     * tests. The constructor already skips listener setup there, so focus
+     * has to stop here too instead of reaching createHiddenTextarea. */
+    if (this.host.canvas.headless || typeof document === 'undefined') {
+      return;
+    }
     if (!this.focusedWindow) {
       this.removeTextarea();
       return;

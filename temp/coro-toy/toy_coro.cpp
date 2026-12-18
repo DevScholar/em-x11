@@ -8,7 +8,7 @@ struct SuspendPoint {
   void await_resume() const noexcept {}
 };
 
-#define HWJS_SUSPEND co_await SuspendPoint {}
+#define FORKABLE_SUSPEND co_await SuspendPoint {}
 
 struct Task {
   struct promise_type {
@@ -34,9 +34,9 @@ struct Task {
 
 static Task compute(int seed) {
   int first = seed + 1;
-  HWJS_SUSPEND;
+  FORKABLE_SUSPEND;
   int second = first * 2;
-  HWJS_SUSPEND;
+  FORKABLE_SUSPEND;
   co_return second + first;
 }
 

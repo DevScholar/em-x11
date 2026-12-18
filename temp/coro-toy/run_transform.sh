@@ -6,7 +6,7 @@ EMSDK=${EMSDK:-/workspace/emsdk}
 LLVM_BIN=${LLVM_BIN:-/workspace/llvm23-release/bin}
 OPT=${OPT:-$LLVM_BIN/opt}
 LLVM_LINK=${LLVM_LINK:-$LLVM_BIN/llvm-link}
-PLUGIN=${PLUGIN:-$HERE/../../tools/fork-pass/hwjs_coroutinize.so}
+PLUGIN=${PLUGIN:-$HERE/../../tools/fork-pass/forkable_coroutinize.so}
 WASM_LD=${WASM_LD:-$EMSDK/upstream/bin/wasm-ld}
 BUILD=${BUILD:-$HERE/build}
 
@@ -23,7 +23,7 @@ echo "step 2: merge the bitcode"
 "$LLVM_LINK" "$BUILD/toy.bc" "$BUILD/alloc.bc" -o "$BUILD/merged.bc"
 
 echo "step 3: run the coroutine transform over the merged module"
-"$OPT" --load-pass-plugin="$PLUGIN" --passes=hwjs-coroutinize \
+"$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-coroutinize \
   "$BUILD/merged.bc" -o "$BUILD/transformed.bc"
 "$LLVM_BIN/llvm-dis" "$BUILD/transformed.bc" -o "$BUILD/transformed.ll"
 

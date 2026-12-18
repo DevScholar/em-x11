@@ -1,13 +1,13 @@
-extern void hwjs_suspend(void);
+extern void forkable_suspend(void);
 extern int toy_leaf(int seed);
 
 // Two markers in one straight line block, which the earlier pass version could
 // not handle.
 int two_points(int seed) {
   int first = seed + 1;
-  hwjs_suspend();
+  forkable_suspend();
   int second = first * 2;
-  hwjs_suspend();
+  forkable_suspend();
   return second + first;
 }
 
@@ -17,7 +17,7 @@ int in_loop(int count) {
   int total = 0;
   for (int index = 0; index < count; index++) {
     if (index == 2) {
-      hwjs_suspend();
+      forkable_suspend();
     }
     total += index;
   }
@@ -27,7 +27,7 @@ int in_loop(int count) {
 // Three returns, only one of which suspends.
 int branchy(int value) {
   if (value > 10) {
-    hwjs_suspend();
+    forkable_suspend();
     return value + 1;
   }
   if (value > 5) {

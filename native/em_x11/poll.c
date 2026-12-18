@@ -371,8 +371,12 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
     return ready;
 
   PollWaitContext wait = {fds, nfds};
-  EmX11WaitSpec spec = {poll_wait_probe, &wait, timeout,
-                        em_x11_deliver_pending_signals};
+  EmX11WaitSpec spec = {
+    .probe = poll_wait_probe,
+    .context = &wait,
+    .timeout_ms = timeout,
+    .after_yield = em_x11_deliver_pending_signals,
+  };
   EmX11WaitStatus status = em_x11_wait(&spec);
 
   if (status == EM_X11_WAIT_READY)

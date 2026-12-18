@@ -149,6 +149,28 @@ static void report_missing_backend(void) {
 #endif
 
 #if EM_X11_HAVE_JSPI
+static unsigned int g_round_count;
+static unsigned int g_max_round_events;
+
+/* Services at most `event_budget` queued events and reports how many it
+ * handled. The cap lives here rather than in the service so that a
+ * greedy dispatcher cannot keep the probe from running: whatever the
+ * service does, the caller probes right after this returns. */
+static unsigned int service_round(const EmX11WaitSpec* spec) {
+  if (!spec->service)
+    return 0;
+
+  int budget =
+    spec->event_budget > 0 ? spec->event_budget : EM_X11_WAIT_DEFAULT_EVENT_BUDGET;
+  unsigned int handled = 0;
+  while (handled < (unsigned int)budget && spec->service(spec->context))
+    handled++;
+
+  if (handled > g_max_round_events)
+    g_max_round_events = handled;
+  return handled;
+}
+
 /* Suspends the wasm stack between probes. Only reached from em_x11_wait,
  * which already owns a loop frame, so the depth stays constant across
  * the suspension and the outer pump gate stays closed. */
@@ -174,6 +196,12 @@ static EmX11WaitStatus suspend_until_ready(const EmX11WaitSpec* spec) {
     if (spec->after_yield)
       spec->after_yield();
 
+    /* One bounded round of event work, then the probe. A timer flood can
+     * make this round expensive but never unbounded, so the exit
+     * condition is still observed on every wakeup. */
+    service_round(spec);
+    g_round_count++;
+
     if (spec->probe(spec->context))
       return EM_X11_WAIT_READY;
     if (!infinite && em_x11_wait_now_ms() >= deadline)
@@ -182,12 +210,33 @@ static EmX11WaitStatus suspend_until_ready(const EmX11WaitSpec* spec) {
 }
 #endif
 
+unsigned int em_x11_wait_round_count(void) {
+#if EM_X11_HAVE_JSPI
+  return g_round_count;
+#else
+  return 0;
+#endif
+}
+
+unsigned int em_x11_wait_max_round_events(void) {
+#if EM_X11_HAVE_JSPI
+  return g_max_round_events;
+#else
+  return 0;
+#endif
+}
+
 EmX11WaitStatus em_x11_wait(const EmX11WaitSpec* spec) {
   if (!spec || !spec->probe)
     return EM_X11_WAIT_TIMEOUT;
 
   if (!em_x11_loop_enter(EM_X11_LOOP_BLOCKING))
     return EM_X11_WAIT_REFUSED;
+
+#if EM_X11_HAVE_JSPI
+  g_round_count = 0;
+  g_max_round_events = 0;
+#endif
 
   EmX11WaitStatus status = EM_X11_WAIT_TIMEOUT;
   if (spec->probe(spec->context)) {

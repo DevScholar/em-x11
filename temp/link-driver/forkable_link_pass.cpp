@@ -12,12 +12,12 @@ namespace {
 
 // Whole-module demo pass. It reports what the merged module contains and
 // changes the observable return value of child_value from 7 to 42.
-struct HwjsRewritePass : PassInfoMixin<HwjsRewritePass> {
+struct ForkableRewritePass : PassInfoMixin<ForkableRewritePass> {
   PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
-    errs() << "[hwjs-link] module " << module.getModuleIdentifier()
+    errs() << "[forkable-link] module " << module.getModuleIdentifier()
            << " functions " << module.size() << "\n";
     for (Function &function : module) {
-      errs() << "[hwjs-link] " << (function.isDeclaration() ? "decl " : "def ")
+      errs() << "[forkable-link] " << (function.isDeclaration() ? "decl " : "def ")
              << function.getName() << "\n";
     }
 
@@ -50,15 +50,15 @@ struct HwjsRewritePass : PassInfoMixin<HwjsRewritePass> {
 
 extern "C" __attribute__((visibility("default"))) PassPluginLibraryInfo
 llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "HwjsLinkRewrite", "0.1.0",
+  return {LLVM_PLUGIN_API_VERSION, "ForkableLinkRewrite", "0.1.0",
           [](PassBuilder &passBuilder) {
             passBuilder.registerPipelineParsingCallback(
                 [](StringRef name, ModulePassManager &modulePassManager,
                    ArrayRef<PassBuilder::PipelineElement>) {
-                  if (name != "hwjs-rewrite") {
+                  if (name != "forkable-rewrite") {
                     return false;
                   }
-                  modulePassManager.addPass(HwjsRewritePass());
+                  modulePassManager.addPass(ForkableRewritePass());
                   return true;
                 });
           }};

@@ -8,12 +8,12 @@ using namespace llvm;
 
 namespace {
 
-struct HwjsProbePass : PassInfoMixin<HwjsProbePass> {
+struct ForkableProbePass : PassInfoMixin<ForkableProbePass> {
   PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
-    errs() << "[hwjs-probe] module " << module.getModuleIdentifier()
+    errs() << "[forkable-probe] module " << module.getModuleIdentifier()
            << " functions " << module.size() << "\n";
     for (Function &function : module) {
-      errs() << "[hwjs-probe] " << (function.isDeclaration() ? "decl " : "def ")
+      errs() << "[forkable-probe] " << (function.isDeclaration() ? "decl " : "def ")
              << function.getName() << "\n";
     }
     return PreservedAnalyses::all();
@@ -26,11 +26,11 @@ struct HwjsProbePass : PassInfoMixin<HwjsProbePass> {
 
 extern "C" __attribute__((visibility("default"))) PassPluginLibraryInfo
 llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "HwjsProbe", "0.1.0",
+  return {LLVM_PLUGIN_API_VERSION, "ForkableProbe", "0.1.0",
           [](PassBuilder &passBuilder) {
             passBuilder.registerPipelineStartEPCallback(
                 [](ModulePassManager &modulePassManager, OptimizationLevel) {
-                  modulePassManager.addPass(HwjsProbePass());
+                  modulePassManager.addPass(ForkableProbePass());
                 });
           }};
 }

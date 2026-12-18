@@ -8,7 +8,7 @@ LLVM_BIN=${LLVM_BIN:-/workspace/llvm23-release/bin}
 OPT=${OPT:-$LLVM_BIN/opt}
 LLVM_LINK=${LLVM_LINK:-$LLVM_BIN/llvm-link}
 LLVM_DIS=${LLVM_DIS:-$LLVM_BIN/llvm-dis}
-PLUGIN=${PLUGIN:-$HERE/hwjs_link_pass.so}
+PLUGIN=${PLUGIN:-$HERE/forkable_link_pass.so}
 BUILD=${BUILD:-$HERE/build}
 
 # The release lld from LLVM 23.1.0 links against libicu 70, which this host
@@ -29,7 +29,7 @@ echo "step 2: merge the bitcode"
 "$LLVM_LINK" "$BUILD/alpha.bc" "$BUILD/beta.bc" -o "$BUILD/merged.bc"
 
 echo "step 3: run the whole-module pass over the merged module"
-"$OPT" --load-pass-plugin="$PLUGIN" --passes=hwjs-rewrite \
+"$OPT" --load-pass-plugin="$PLUGIN" --passes=forkable-rewrite \
   "$BUILD/merged.bc" -o "$BUILD/rewritten.ll"
 
 echo "step 4: link the rewritten module to wasm"

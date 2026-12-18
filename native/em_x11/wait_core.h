@@ -47,11 +47,26 @@ typedef enum {
  * a probe that removes the event would make the caller miss it. */
 typedef int (*EmX11WaitProbe)(void* context);
 
+/* Processes one queued event, returning 1 when it handled one and 0 when
+ * nothing was left. The wait core calls it at most `event_budget` times
+ * between two probes, which is what keeps a nested loop responsive when
+ * timers or input arrive faster than it can drain them. */
+typedef int (*EmX11WaitService)(void* context);
+
+/* Rounds between two suspensions are capped at this many serviced events
+ * unless the caller overrides event_budget. */
+#define EM_X11_WAIT_DEFAULT_EVENT_BUDGET 8
+
 typedef struct {
   EmX11WaitProbe probe;
   void* context;
   int timeout_ms;            /* 0 probes once, negative waits forever */
   void (*after_yield)(void); /* optional, runs after each suspension  */
+
+  /* Optional event dispatcher. Without one the round cap cannot apply,
+   * because there is nothing to service. */
+  EmX11WaitService service;
+  int event_budget; /* 0 uses EM_X11_WAIT_DEFAULT_EVENT_BUDGET */
 } EmX11WaitSpec;
 
 typedef enum {
@@ -89,5 +104,11 @@ double em_x11_wait_now_ms(void);
 unsigned int em_x11_wait_interval_ms(double remaining_ms);
 
 EmX11WaitStatus em_x11_wait(const EmX11WaitSpec* spec);
+
+/* Round statistics of the most recent em_x11_wait call, for logging a
+ * nested loop that keeps servicing events without making progress. Both
+ * reset when a wait starts and stay zero in a build without JSPI. */
+unsigned int em_x11_wait_round_count(void);
+unsigned int em_x11_wait_max_round_events(void);
 
 #endif /* EM_X11_WAIT_CORE_H */

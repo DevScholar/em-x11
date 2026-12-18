@@ -26,5 +26,5 @@ fi
   -isystem "$GLIBC/usr/include/x86_64-linux-gnu" \
   -I"$ROOT/include" \
   -fuse-ld="$LINKER" -nostdlib \
-  "$HERE/hwjs_link_pass.cpp" \
-  -o "$HERE/hwjs_link_pass.so"
+  "$HERE/forkable_link_pass.cpp" \
+  -o "$HERE/forkable_link_pass.so"

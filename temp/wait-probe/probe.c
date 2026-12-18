@@ -9,12 +9,13 @@
  * Not part of the library. Built by build.sh.
  */
 
-#include "wait_core.h"
+#include "em_x11_internal.h"
 
 #include <emscripten.h>
 
 static int g_pending;
 static int g_consumed;
+static int g_dispatched;
 
 static int probe_pending(void* context) {
   (void)context;
@@ -75,3 +76,41 @@ int probe_dialog(int timeout_ms) {
 }
 
 int main(void) { return 0; }
+
+/* ---- event budget ------------------------------------------------------
+ *
+ * The service below is what a nested-loop dispatcher looks like from the
+ * wait core's point of view: one event per call, 1 when it handled one
+ * and 0 when the queue is empty. The core decides how many calls happen
+ * between two probes. */
+
+static int probe_service(void* context) {
+  (void)context;
+  if (g_pending <= 0)
+    return 0;
+  g_pending--;
+  g_dispatched++;
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int probe_wait_window_budgeted(unsigned int window, int timeout_ms, int budget) {
+  return (int)em_x11_wait_for_window((Window)window, timeout_ms, probe_service,
+                                     budget);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int probe_round_count(void) { return (int)em_x11_wait_round_count(); }
+
+EMSCRIPTEN_KEEPALIVE
+int probe_max_round_events(void) { return (int)em_x11_wait_max_round_events(); }
+
+EMSCRIPTEN_KEEPALIVE
+int probe_dispatched(void) { return g_dispatched; }
+
+EMSCRIPTEN_KEEPALIVE
+void probe_reset_dispatched(void) { g_dispatched = 0; }
+
+EMSCRIPTEN_KEEPALIVE
+int probe_pending_count(void) { return g_pending; }
+

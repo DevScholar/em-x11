@@ -22,9 +22,9 @@ function createDefaultHost(Module: Record<string, unknown>): unknown {
   const canvas = resolveCanvas(Module);
   const opts: HostOptions = {};
 
-  if (canvas instanceof HTMLCanvasElement) {
+  if (isElementCanvas(canvas)) {
     opts.element = canvas;
-  } else if (canvas instanceof OffscreenCanvas) {
+  } else if (isOffscreenCanvas(canvas)) {
     opts.surface = canvas;
   }
 
@@ -43,23 +43,35 @@ function createDefaultHost(Module: Record<string, unknown>): unknown {
   return host;
 }
 
+/* A Worker has no HTMLCanvasElement and no document, so every DOM
+ * constructor check has to go through a typeof guard. Referencing the
+ * bare constructor throws a ReferenceError there and the IIFE would
+ * abort before the wasm even starts. */
+function isElementCanvas(value: unknown): value is HTMLCanvasElement {
+  return typeof HTMLCanvasElement !== 'undefined' && value instanceof HTMLCanvasElement;
+}
+
+function isOffscreenCanvas(value: unknown): value is OffscreenCanvas {
+  return typeof OffscreenCanvas !== 'undefined' && value instanceof OffscreenCanvas;
+}
+
 function resolveCanvas(Module: Record<string, unknown>): HTMLCanvasElement | OffscreenCanvas {
   // 1. Module['emX11Canvas'] (user override)
   const explicit = Module['emX11Canvas'];
-  if (explicit instanceof HTMLCanvasElement || (typeof OffscreenCanvas !== 'undefined' && explicit instanceof OffscreenCanvas)) {
+  if (isElementCanvas(explicit) || isOffscreenCanvas(explicit)) {
     return explicit;
   }
 
   // 2. Module.canvas (emscripten convention)
   const mc = Module['canvas'];
-  if (mc instanceof HTMLCanvasElement || (typeof OffscreenCanvas !== 'undefined' && mc instanceof OffscreenCanvas)) {
+  if (isElementCanvas(mc) || isOffscreenCanvas(mc)) {
     return mc;
   }
 
   // 3. document.querySelector('#canvas') (emscripten shell convention)
   if (typeof document !== 'undefined') {
     const qs = document.querySelector('#canvas');
-    if (qs instanceof HTMLCanvasElement) {
+    if (isElementCanvas(qs)) {
       Module['canvas'] = qs;
       return qs;
     }

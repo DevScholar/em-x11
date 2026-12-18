@@ -284,6 +284,98 @@ export async function runSuite(module, options) {
     record('closed dialog reports at once', after === 1, `result=${after}`);
   }
 
+  /* Event budget. A nested loop that services events must not let a
+   * 0 ms timer flood keep it from reaching the probe. */
+  {
+    step('event budget');
+    const budget = 4;
+
+    const startFlood = () => {
+      let running = true;
+      const tick = () => {
+        if (!running) return;
+        module.ccall('probe_push_event', null, [], []);
+        setTimeout(tick, 0);
+      };
+      setTimeout(tick, 0);
+      return () => {
+        running = false;
+      };
+    };
+
+    if (expectSync) {
+      const windowId = Number(await call(module, 'probe_dialog_open'));
+      await call(module, 'probe_reset_dispatched');
+      const stopFlood = startFlood();
+      const started = performance.now();
+      setTimeout(closeDialog, 40);
+      const status = await call(module, 'probe_wait_window_budgeted', [
+        windowId,
+        1500,
+        budget,
+      ]);
+      const elapsed = performance.now() - started;
+      stopFlood();
+      const rounds = Number(await call(module, 'probe_round_count'));
+      const maxRound = Number(await call(module, 'probe_max_round_events'));
+      const dispatched = Number(await call(module, 'probe_dispatched'));
+
+      record(
+        'dialog closes under a 0 ms timer flood',
+        status === STATUS.READY && elapsed < 800,
+        `status=${label(status)} elapsed=${elapsed.toFixed(1)}ms`,
+      );
+      record(
+        'per-round events stay within budget',
+        maxRound > 0 && maxRound <= budget,
+        `max=${maxRound} budget=${budget}`,
+      );
+      record('rounds stay bounded', rounds > 0 && rounds <= 400, `rounds=${rounds}`);
+      record('flood events are serviced', dispatched > 0, `dispatched=${dispatched}`);
+
+      /* Same flood, no close, short deadline. The wait has to end and
+       * must not run rounds without suspending. */
+      const idleWindow = Number(await call(module, 'probe_dialog_open'));
+      const stopFloodAgain = startFlood();
+      const startedTimeout = performance.now();
+      const timeoutStatus = await call(module, 'probe_wait_window_budgeted', [
+        idleWindow,
+        120,
+        budget,
+      ]);
+      const timeoutElapsed = performance.now() - startedTimeout;
+      stopFloodAgain();
+      const timeoutRounds = Number(await call(module, 'probe_round_count'));
+      record(
+        'deadline expires under a flood',
+        timeoutStatus === STATUS.TIMEOUT && timeoutElapsed < 800,
+        `status=${label(timeoutStatus)} elapsed=${timeoutElapsed.toFixed(1)}ms`,
+      );
+      record(
+        'no unbounded spin under a flood',
+        timeoutRounds > 0 && timeoutRounds <= 400,
+        `rounds=${timeoutRounds}`,
+      );
+      closeDialog();
+    } else {
+      const windowId = Number(await call(module, 'probe_dialog_open'));
+      const started = performance.now();
+      const status = await call(module, 'probe_wait_window_budgeted', [
+        windowId,
+        400,
+        budget,
+      ]);
+      const elapsed = performance.now() - started;
+      const rounds = Number(await call(module, 'probe_round_count'));
+      record(
+        'budgeted wait returns at once without JSPI',
+        status === STATUS.SUSPEND && elapsed < 100 && rounds === 0,
+        `status=${label(status)} elapsed=${elapsed.toFixed(1)}ms rounds=${rounds}`,
+      );
+      closeDialog();
+    }
+  }
+
   return results;
 }
 

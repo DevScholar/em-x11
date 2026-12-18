@@ -271,8 +271,12 @@ int XNextEvent(Display* display, XEvent* event_return) {
    * JS through emX11.display.waitForEvents(). Returning a stale event
    * would be worse than returning none. */
   if (em_x11_event_queue_size(display) == 0) {
-    EmX11WaitSpec spec = {display_has_event, display, -1,
-                          em_x11_deliver_pending_signals};
+    EmX11WaitSpec spec = {
+      .probe = display_has_event,
+      .context = display,
+      .timeout_ms = -1,
+      .after_yield = em_x11_deliver_pending_signals,
+    };
     if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
       memset(event_return, 0, sizeof(*event_return));
       return 0;
@@ -352,8 +356,12 @@ int XIfEvent(Display* dpy,
    * queued. The wait core suspends via JSPI and re-probes on every
    * wakeup. */
   IfEventWaitContext wait = {dpy, predicate, arg};
-  EmX11WaitSpec spec = {if_event_probe, &wait, -1,
-                        em_x11_deliver_pending_signals};
+  EmX11WaitSpec spec = {
+    .probe = if_event_probe,
+    .context = &wait,
+    .timeout_ms = -1,
+    .after_yield = em_x11_deliver_pending_signals,
+  };
   if (em_x11_wait(&spec) != EM_X11_WAIT_READY)
     return 0;
   XCheckIfEvent(dpy, event_return, predicate, arg);
@@ -364,8 +372,12 @@ int XPeekEvent(Display* dpy, XEvent* event_return) {
   /* Real XPeekEvent calls _XReadEvents(dpy) when the queue is empty
    * and blocks. Same wait as XNextEvent, but the event stays queued. */
   if (!display_has_event(dpy)) {
-    EmX11WaitSpec spec = {display_has_event, dpy, -1,
-                          em_x11_deliver_pending_signals};
+    EmX11WaitSpec spec = {
+      .probe = display_has_event,
+      .context = dpy,
+      .timeout_ms = -1,
+      .after_yield = em_x11_deliver_pending_signals,
+    };
     if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
       memset(event_return, 0, sizeof(*event_return));
       return 0;
@@ -426,8 +438,12 @@ static int mask_event_probe(void* context) {
 
 int XMaskEvent(Display* dpy, long event_mask, XEvent* ev) {
   MaskEventWaitContext wait = {dpy, event_mask};
-  EmX11WaitSpec spec = {mask_event_probe, &wait, -1,
-                        em_x11_deliver_pending_signals};
+  EmX11WaitSpec spec = {
+    .probe = mask_event_probe,
+    .context = &wait,
+    .timeout_ms = -1,
+    .after_yield = em_x11_deliver_pending_signals,
+  };
   if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
     memset(ev, 0, sizeof(*ev));
     return 0;

@@ -24,8 +24,8 @@ const imports = {
 const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), imports);
 const wasm = instance.exports;
 
-const parentExit = wasm.hwjs_run(0);
-const childExit = wasm.hwjs_kernel_exit(2);
+const parentExit = wasm.forkable_run(0);
+const childExit = wasm.forkable_kernel_exit(2);
 
 const parts = (code) => ({
   errno: Math.floor(code / 1000) % 10,
@@ -38,13 +38,13 @@ const parent = parts(parentExit);
 const child = parts(childExit);
 console.log(`parent exit ${parentExit} errno ${parent.errno} rand ${parent.drawn} offset ${parent.offset} block ${parent.block}`);
 console.log(`child exit ${childExit} errno ${child.errno} rand ${child.drawn} offset ${child.offset} block ${child.block}`);
-console.log(`libc mode ${wasm.hwjs_kernel_libc_mode()} static bytes ${wasm.hwjs_kernel_static_bytes()} arena bytes ${wasm.hwjs_kernel_arena_bytes()} overflow ${wasm.hwjs_kernel_libc_overflow()}`);
+console.log(`libc mode ${wasm.forkable_kernel_libc_mode()} static bytes ${wasm.forkable_kernel_static_bytes()} arena bytes ${wasm.forkable_kernel_arena_bytes()} overflow ${wasm.forkable_kernel_libc_overflow()}`);
 
-if (wasm.hwjs_kernel_libc_mode() !== 1 || wasm.hwjs_kernel_static_bytes() < 4) {
+if (wasm.forkable_kernel_libc_mode() !== 1 || wasm.forkable_kernel_static_bytes() < 4) {
   console.error("FAIL the kernel did not switch to the libc data span");
   process.exit(1);
 }
-if (wasm.hwjs_kernel_arena_bytes() < 16) {
+if (wasm.forkable_kernel_arena_bytes() < 16) {
   console.error("FAIL the malloc arena was not captured");
   process.exit(1);
 }

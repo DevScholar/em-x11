@@ -130,6 +130,7 @@ target_include_directories(tcldide-runtime-tk PRIVATE
     "${TCLDIDE_DIR}/include"
     "${TCLDIDE_DIR}/include/tk"
     "${EM_X11_DIR}/native/include"
+    "${EM_X11_DIR}/native/em_x11"
 )
 
 target_link_libraries(tcldide-runtime-tk PRIVATE
@@ -141,13 +142,28 @@ target_compile_options(tcldide-runtime-tk PRIVATE
     ${TCLDIDE_WARN_FLAGS}
 )
 
+# The port injects the default Host only during the compile phase, and
+# CMake compiles and links as separate emcc invocations, so the --pre-js
+# from process_args never reaches the link. Add it here as well, guarded
+# by an existence check so a library-only checkout still links.
+if(EXISTS "${EM_X11_LIB_DIR}/em-x11-default-host.js")
+    set(_em_x11_host_prejs "SHELL:--pre-js ${EM_X11_LIB_DIR}/em-x11-default-host.js")
+else()
+    set(_em_x11_host_prejs "")
+endif()
+
 target_link_options(tcldide-runtime-tk PRIVATE
     "SHELL:--use-port=${_port_script}"
+    ${_em_x11_host_prejs}
     "SHELL:-s MODULARIZE=1"
     "SHELL:-s EXPORT_ES6=1"
     "SHELL:-s EXPORT_NAME=createTcldideRuntimeTk"
     "SHELL:-s JSPI=1"
-    "SHELL:-s ENVIRONMENT=web"
+    # The Tk runtime is hosted in a Worker as well as on the page, so the
+    # glue has to detect both. The Worker path is what a real deployment
+    # uses; keeping web here as well lets the same artifact load directly
+    # from a page for debugging.
+    "SHELL:-s ENVIRONMENT=web,worker"
     # Same zlib requirement as the base target.
     "SHELL:-sUSE_ZLIB=1"
     "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/pre-env.js"
@@ -155,7 +171,7 @@ target_link_options(tcldide-runtime-tk PRIVATE
     "SHELL:-s ALLOW_TABLE_GROWTH=1"
     "SHELL:-s FORCE_FILESYSTEM=1"
     "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','UTF8ToString','FS','stringToUTF8','lengthBytesUTF8','addFunction']"
-    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_result','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
+    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_result','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_tcldide_pump_ticks','_tcldide_pump_refusals','_tcldide_pump_events','_tcldide_pump_max_batch','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
     "SHELL:-s JSPI_EXPORTS='tick,main,__main_argc_argv,tcldide_eval'"
     "SHELL:-Wl,--error-limit=0"
     "SHELL:--profiling-funcs"

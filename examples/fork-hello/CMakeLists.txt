@@ -9,7 +9,7 @@ em_x11_add_fork_source(fork-hello
 
 em_x11_finalize_demo(fork-hello
     EXPORT_NAME createForkHelloModule
-    LIBS X11
+    LIBS Xaw Xmu Xt Xpm Xext X11
 )
 
 target_compile_options(fork-hello PRIVATE ${EM_X11_WARN_FLAGS})

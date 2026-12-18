@@ -21,5 +21,5 @@ fi
   -I"$ROOT/generated" \
   -I"$ROOT/llvm/include" \
   -fuse-ld="$LINKER" -nostdlib \
-  "$(dirname "$0")/hwjs_probe_pass.cpp" \
-  -o "$(dirname "$0")/hwjs_probe.so"
+  "$(dirname "$0")/forkable_probe_pass.cpp" \
+  -o "$(dirname "$0")/forkable_probe.so"
