@@ -6,10 +6,9 @@ add_executable(glxgears-gl4es
 # a few patterns.
 target_compile_options(glxgears-gl4es PRIVATE -w)
 
-# Same client source as examples/glxgears, different GL supply: gl4es
-# translates the fixed pipeline itself, so there is no
-# LEGACY_GL_EMULATION, no display-list shim and no --wrap redirection.
-# gl4es implements glNewList/glCallList/glCallList natively.
+# Upstream client source, compiled against gl4es. gl4es translates the fixed
+# pipeline itself, so there is no LEGACY_GL_EMULATION, no display-list shim
+# and no --wrap redirection. gl4es implements glNewList and glCallList.
 em_x11_finalize_demo(glxgears-gl4es
     EXPORT_NAME createGlxgearsGl4esModule
     LIBS X11 Xext

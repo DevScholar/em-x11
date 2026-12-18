@@ -356,25 +356,6 @@ calling into C (which may be mid-unwind):
 
 ---
 
-## GL display-list compat ([gl_displaylist.c](../examples/glxgears/gl_displaylist.c)) — app-level wrap
-
-**Necessity**: conditional — only the glxgears demo links this file. Not part of
-`libX11.a`. Emscripten's `LEGACY_GL_EMULATION` omits display lists, so this
-file fills the gap with a record-and-replay scheme using `--wrap`.
-
-| Function | Strategy |
-|---|---|
-| `__wrap_glBegin` | wrap |
-| `__wrap_glEnd` | wrap |
-| `__wrap_glVertex3f` | wrap |
-| `__wrap_glNormal3f` | wrap |
-| `__wrap_glShadeModel` | wrap |
-| `__wrap_glMaterialfv` | wrap |
-
-During recording (`glNewList`–`glEndList`), calls append to a per-list
-command buffer. Replay and direct calls share the same exec path, including
-the `AMBIENT_AND_DIFFUSE` split and deferred-`glNormal3f` workarounds.
-
 ---
 
 ## Master table

@@ -1,12 +1,5 @@
 # __sig entries whose length does not match the EM_JS prototype in bridges.c.
 # Each line is <name> <sig> <c parameter count>. check-bridge-signatures.py
-# tolerates these lines and fails on anything else. Every entry below carries
-# one extra 'i' since eb58a363, when the manual entry copied a signature that
-# predates the current prototype. Remove a line once its entry is corrected.
-em_x11_js_clipboard_read_fetch iiii 2
-em_x11_js_get_window_attrs viii 2
-em_x11_js_get_window_abs_origin viii 2
-em_x11_js_fill_polygon viiiiiii 6
-em_x11_js_draw_points viiiiii 5
-em_x11_js_draw_string viiiiiiiiii 9
-em_x11_js_draw_string_latin1 viiiiiiiiii 9
+# tolerates these lines and fails on anything else. Keep this list empty: an
+# entry here means a bridge signature disagrees with its prototype, and the
+# wasm import then carries an argument the C side never passes.

@@ -41,23 +41,6 @@ pnpm --filter @devscholar/pyodide-tk run build   # build:native → stage-assets
 pnpm --filter @devscholar/pyodide-tk run dev
 ```
 
-# Tests
-
-`tests/run-dialog-acceptance.mjs` starts Vite, opens
-`tests/dialog-acceptance.html` in headless Chrome through Puppeteer, clicks
-the Tk buttons and the message box buttons on the canvas, and asserts that
-the heartbeat and the animation frame counter keep advancing while the
-dialog is open and that the return value reaches the main window. It exits
-non-zero on a failed check.
-
-```bash
-pnpm --filter @devscholar/pyodide-tk run acceptance:dialog
-```
-
-`apps/pyodide-tk/examples/dialog-acceptance/` is the demo the driver runs.
-`CHROME` overrides the browser binary and `ACCEPTANCE_ARTIFACTS` the
-screenshot directory.
-
 ## IDLE
 
 Pyodide removes `idlelib` from its standard library archive through
@@ -70,12 +53,10 @@ alongside `tkinter`.
 ```bash
 make cpython-src
 pnpm --filter @devscholar/pyodide-tk run stage-assets
-pnpm --filter @devscholar/pyodide-tk run acceptance:idle
 ```
 
-`examples/idle-acceptance/demo.py` runs `python -m idlelib`, reports whether a
-Tk window appeared, and opens a tkinter message box on top of it for the
-driver to click.
+`examples/idle-acceptance/demo.py` runs `python -m idlelib` and opens a
+tkinter message box on top of the window.
 
 # Known Issues
 

@@ -1471,7 +1471,7 @@ EM_JS(void,
 
 /* Allocate an OffscreenCanvas + targetId for a new GLXContext, register
  * the canvas under the calling wasm's Module.specialHTMLTargets so
- * emscripten_webgl_create_context (called from glx.c) resolves it.
+ * emscripten_webgl_create_context (called from glx_gl4es.c) resolves it.
  * Writes the targetId into outTargetIdPtr (UTF-8, capped at outTargetIdLen
  * including NUL); returns the GlxManager-side context id (>=1) or 0 on
  * failure. */
@@ -1494,25 +1494,6 @@ EM_JS(int,
         stringToUTF8(info.targetId, outTargetIdPtr, outTargetIdLen);
         return info.id | 0;
       });
-
-/* Called once from glx.c right after the FIRST
- * emscripten_webgl_make_context_current succeeds. emscripten's
- * LEGACY_GL_EMULATION assumes Browser.createContext drives setup -- that path
- * sets Browser.useWebGL=true and runs Browser.moduleContextCreatedCallbacks
- * (containing GLImmediate.init, which queries GLctx.getParameter for MAX_*).
- * Going through emscripten_webgl_create_context bypasses Browser, so we
- * replicate that init manually -- but only AFTER make_context_current binds
- * GLctx, otherwise GLImmediate.init reads `undefined.getParameter`. */
-EM_JS(void, em_x11_js_glx_legacy_init_once, (void), {
-  if (typeof GLImmediate == 'undefined' || GLImmediate.initted)
-    return;
-  if (typeof Browser == 'undefined')
-    return;
-  Browser.useWebGL = true;
-  if (Browser.moduleContextCreatedCallbacks) {
-    Browser.moduleContextCreatedCallbacks.forEach(function(cb) { cb(); });
-  }
-});
 
 EM_JS(void, em_x11_js_glx_destroy_context, (int id), {
   var host = Module['emX11Host'];

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 # em-x11's Xlib implementation, split into the same archive set a real X
 # system ships, so demos and downstream consumers can link with the
-# standard `-lX11 -lXext -lXrender -lXft -lfontconfig -lGLX` flags
+# standard `-lX11 -lXext -lXrender -lXft -lfontconfig` flags
 # instead of one fat `em_x11_static` blob.
 #
 # Build products:
@@ -11,7 +11,6 @@ cmake_minimum_required(VERSION 3.20)
 #   - libXrender.a     (CMake target: Xrender)     XRender
 #   - libfontconfig.a  (CMake target: fontconfig)  fontconfig shim
 #   - libXft.a         (CMake target: Xft)         Xft
-#   - libGLX.a         (CMake target: GLX)         glX* (libGL itself comes from emscripten)
 #   - libem_x11.so      (CMake target: em_x11_side)  single SIDE_MODULE for Pyodide dlopen
 #
 # The static archives expose the standard X11 include path through their
@@ -109,9 +108,6 @@ set(EM_X11_XEXT_SOURCES       Xext/shape.c Xext/randr.c)
 set(EM_X11_XRENDER_SOURCES    render/render.c)
 set(EM_X11_FONTCONFIG_SOURCES em_x11/fc_stubs.c)
 set(EM_X11_XFT_SOURCES        em_x11/xft_bridge.c)
-set(EM_X11_GLX_SOURCES        glx/glx.c)
-# gl4es-backed GLX. Built as its own archive so a demo opts in by linking
-# it ahead of libGLX.a; archive semantics keep the two extractions apart.
 set(EM_X11_GLX_GL4ES_SOURCES  glx/glx_gl4es.c)
 
 # Combined list used only by the side-module path -- Pyodide dlopens one
@@ -123,7 +119,6 @@ set(EM_X11_ALL_SOURCES
     ${EM_X11_XRENDER_SOURCES}
     ${EM_X11_FONTCONFIG_SOURCES}
     ${EM_X11_XFT_SOURCES}
-    ${EM_X11_GLX_SOURCES}
 )
 
 # --- Static archives ----------------------------------------------------------
@@ -158,7 +153,6 @@ em_x11_add_static_lib(Xext       Xext       ${EM_X11_XEXT_SOURCES})
 em_x11_add_static_lib(Xrender    Xrender    ${EM_X11_XRENDER_SOURCES})
 em_x11_add_static_lib(fontconfig fontconfig ${EM_X11_FONTCONFIG_SOURCES})
 em_x11_add_static_lib(Xft        Xft        ${EM_X11_XFT_SOURCES})
-em_x11_add_static_lib(GLX        GLX        ${EM_X11_GLX_SOURCES})
 
 if(TARGET GL4ES)
     em_x11_add_static_lib(GLX4ES GLX4ES ${EM_X11_GLX_GL4ES_SOURCES})
@@ -172,7 +166,6 @@ target_link_libraries(Xext       PUBLIC X11)
 target_link_libraries(Xrender    PUBLIC X11)
 target_link_libraries(fontconfig PUBLIC X11)
 target_link_libraries(Xft        PUBLIC Xrender fontconfig X11)
-target_link_libraries(GLX        PUBLIC X11)
 
 # JS-side bridges live in em_x11/bridges.c via EM_JS, so they're embedded in
 # libX11.a itself (works under both static link and SIDE_MODULE dlopen).

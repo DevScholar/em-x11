@@ -15,7 +15,7 @@
     return bytes.length | 0;
   },
 
-  em_x11_js_clipboard_read_fetch__sig: 'iiii',
+  em_x11_js_clipboard_read_fetch__sig: 'vii',
   em_x11_js_clipboard_read_fetch: function(dstPtr, capacity) {
     var bytes = Module['emX11ClipboardBytes'] || globalThis.__emX11ClipboardBytes;
     if (!bytes) return 0;
@@ -150,7 +150,7 @@
 
   /* ---- window attributes ------------------------------------------------ */
 
-  em_x11_js_get_window_attrs__sig: 'viii',
+  em_x11_js_get_window_attrs__sig: 'vii',
   em_x11_js_get_window_attrs: function(id, outPtr) {
     var out = outPtr >> 2;
     var h = EmX11Host.get();
@@ -167,7 +167,7 @@
     HEAP32[out + 7] = a.borderWidth | 0;
   },
 
-  em_x11_js_get_window_abs_origin__sig: 'viii',
+  em_x11_js_get_window_abs_origin__sig: 'vii',
   em_x11_js_get_window_abs_origin: function(id, outPtr) {
     var out = outPtr >> 2;
     var h = EmX11Host.get();
@@ -415,7 +415,7 @@
     if (h) h.onFillArc(id, x, y, w, h, angle1, angle2, color);
   },
 
-  em_x11_js_fill_polygon__sig: 'viiiiiii',
+  em_x11_js_fill_polygon__sig: 'viiiiii',
   em_x11_js_fill_polygon: function(id, ptsPtr, count, shape, mode, color) {
     var pts = [];
     if (count > 0 && ptsPtr !== 0) {
@@ -428,7 +428,7 @@
     if (h) h.onFillPolygon(id, pts, shape, mode, color);
   },
 
-  em_x11_js_draw_points__sig: 'viiiiii',
+  em_x11_js_draw_points__sig: 'viiiii',
   em_x11_js_draw_points: function(id, ptsPtr, count, mode, color) {
     var pts = [];
     if (count > 0 && ptsPtr !== 0) {
@@ -443,7 +443,7 @@
 
   /* ---- font / text ------------------------------------------------------ */
 
-  em_x11_js_draw_string__sig: 'viiiiiiiiii',
+  em_x11_js_draw_string__sig: 'viiiiiiiii',
   em_x11_js_draw_string: function(id, x, y, fontPtr, textPtr, length, fg, bg, imageMode) {
     var font = fontPtr !== 0 ? UTF8ToString(fontPtr) : '13px monospace';
     var text = length > 0 && textPtr !== 0 ? UTF8ToString(textPtr, length) : '';
@@ -451,7 +451,7 @@
     if (h) h.onDrawString(id, x, y, font, text, fg, bg, imageMode);
   },
 
-  em_x11_js_draw_string_latin1__sig: 'viiiiiiiiii',
+  em_x11_js_draw_string_latin1__sig: 'viiiiiiiii',
   em_x11_js_draw_string_latin1: function(id, x, y, fontPtr, textPtr, length, fg, bg, imageMode) {
     var font = fontPtr !== 0 ? UTF8ToString(fontPtr) : '13px monospace';
     var text = '';
@@ -875,16 +875,6 @@
     EmX11Host.module.specialHTMLTargets[info.targetId] = info.canvas;
     stringToUTF8(info.targetId, outTargetIdPtr, outTargetIdLen);
     return info.id | 0;
-  },
-
-  em_x11_js_glx_legacy_init_once__sig: 'v',
-  em_x11_js_glx_legacy_init_once: function() {
-    if (typeof GLImmediate === 'undefined' || GLImmediate.initted) return;
-    if (typeof Browser === 'undefined') return;
-    Browser.useWebGL = true;
-    if (Browser.moduleContextCreatedCallbacks) {
-      Browser.moduleContextCreatedCallbacks.forEach(function(cb) { cb(); });
-    }
   },
 
   em_x11_js_glx_destroy_context__sig: 'vi',

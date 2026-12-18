@@ -2,7 +2,7 @@
  * em-x11 glxext.h -- minimal subset of the GLX extension tokens that
  * common GLX clients reference at compile time but rarely actually
  * exercise. Real ext function pointers come from glXGetProcAddress(),
- * which em-x11's glx.c returns NULL for; clients are expected to test
+ * which the em-x11 GLX backend returns NULL for; clients are expected to test
  * the returned pointer before calling.
  */
 
@@ -26,7 +26,7 @@ extern "C" {
 
 /* GLX_EXT_swap_control / GLX_MESA_swap_control / GLX_SGI_swap_control:
  * function pointers retrieved via glXGetProcAddressARB. em-x11's
- * glx.c returns NULL for these probes so clients fall back. */
+ * The backend returns NULL for these probes so clients fall back. */
 typedef void (*PFNGLXSWAPINTERVALEXTPROC)(Display *dpy, GLXDrawable drawable, int interval);
 typedef int  (*PFNGLXSWAPINTERVALMESAPROC)(unsigned int interval);
 typedef int  (*PFNGLXGETSWAPINTERVALMESAPROC)(void);

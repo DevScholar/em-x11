@@ -177,6 +177,8 @@ void XftDrawStringUtf8(XftDraw *draw, _Xconst XftColor *color, XftFont *font,
                        int x, int y, _Xconst FcChar8 *string, int len);
 void XftDrawString16(XftDraw *draw, _Xconst XftColor *color, XftFont *font,
                      int x, int y, _Xconst FcChar16 *string, int len);
+void XftDrawString32(XftDraw *draw, _Xconst XftColor *color, XftFont *font,
+                     int x, int y, _Xconst FcChar32 *string, int len);
 void XftDrawGlyphs (XftDraw *draw, _Xconst XftColor *color, XftFont *font,
                     int x, int y, _Xconst FT_UInt *glyphs, int nglyphs);
 void XftDrawGlyphFontSpec(XftDraw *draw, _Xconst XftColor *color,

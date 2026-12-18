@@ -189,13 +189,12 @@ MEMFS at runtime; this is asset packaging, not a CPython patch.
 
 ## em-x11 side-module relink
 
-em-x11 ships as six standard X11 archives (`libX11.a`, `libXext.a`,
-`libXrender.a`, `libfontconfig.a`, `libXft.a`, `libGLX.a`; see
+em-x11 ships as five standard X11 archives (`libX11.a`, `libXext.a`,
+`libXrender.a`, `libfontconfig.a`, `libXft.a`; see
 em-x11 docs). pyodide-tk rebuilds them under the same wasm-EH
 `-fPIC` flags, then relinks each static archive into its own
-SIDE_MODULE with proper NEEDED dependency chains. GLX is excluded —
-`_tkinter` doesn't use OpenGL and pulling `glx.c` in would drag the
-legacy GL emulation entry points into the dlopen graph.
+SIDE_MODULE with proper NEEDED dependency chains. GLX is not part of the
+set because `_tkinter` doesn't use OpenGL.
 
 The dependency graph mirrors real X's NEEDED chain:
 

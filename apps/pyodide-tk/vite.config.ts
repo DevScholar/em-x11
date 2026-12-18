@@ -147,7 +147,6 @@ export default defineConfig({
       input: Object.fromEntries(
         [
           ['main', resolve(__dirname, 'index.html')],
-          ['tests-dialog-acceptance', resolve(__dirname, 'tests/dialog-acceptance.html')],
           ...listExampleEntries().map(
             (ex) => [ex.name, resolve(__dirname, `examples/${ex.name}/index.html`)],
           ),

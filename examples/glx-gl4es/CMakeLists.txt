@@ -2,7 +2,7 @@ add_executable(glx-gl4es glx-triangle.c)
 
 # gl4es translates the fixed pipeline into GLES2; the GLX backend in
 # libGLX4ES.a drives it. Both archives come before the port's archives so
-# their glX* and gl* symbols win over libGLX.a and libGL's emulation.
+# their glX* and gl* symbols win over libGL's emulation.
 em_x11_finalize_demo(glx-gl4es
     EXPORT_NAME createGlxGl4esModule
     LIBS X11 Xext

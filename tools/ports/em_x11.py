@@ -25,7 +25,7 @@ logger = logging.getLogger('em_x11')
 
 # All static archives the port provides, in link order (higher-level first).
 # Order matches a standard Xaw program's link line:
-#   Xaw -> Xmu -> Xt -> Xpm -> SM -> ICE -> xtrans -> Xft -> Xrender -> fontconfig -> GLX -> Xext -> X11
+#   Xaw -> Xmu -> Xt -> Xpm -> SM -> ICE -> xtrans -> Xft -> Xrender -> fontconfig -> Xext -> X11
 _PORT_LIBS = [
     'libXaw.a',
     'libXmu.a',
@@ -37,7 +37,6 @@ _PORT_LIBS = [
     'libXft.a',
     'libXrender.a',
     'libfontconfig.a',
-    'libGLX.a',
     'libXext.a',
     'libX11.a',
     'libem_x11_libc_override.a',

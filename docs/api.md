@@ -435,7 +435,7 @@ em-x11 produces a set of static archives that match real X's library
 split, so consumers link with the standard flags:
 
 ```
--lX11 -lXext -lXrender -lXft -lfontconfig -lGLX
+-lX11 -lXext -lXrender -lXft -lfontconfig
 ```
 
 | Archive | Real X analogue | Contents |
@@ -445,7 +445,6 @@ split, so consumers link with the standard flags:
 | `libXrender.a` | `libXrender.so` | RENDER extension |
 | `libfontconfig.a` | `libfontconfig.so` | fontconfig shim |
 | `libXft.a` | `libXft.so` | Xft (client-side font rendering) |
-| `libGLX.a` | `libGLX.so` | GLX 1.4 (WebGL-backed) |
 
 The archives are compiled with **`-fPIC`**. This is the same requirement
 real X applies to its shared-client-libraries (`libX11.so`, `libXext.so`,

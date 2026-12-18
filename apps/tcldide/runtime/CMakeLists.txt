@@ -260,24 +260,3 @@ set_target_properties(tcldide-runtime-tk PROPERTIES
 # makes the file a real link input, so a rebuilt Host relinks the runtime
 # instead of leaving the previous inline copy in place.
 set_property(TARGET tcldide-runtime-tk APPEND PROPERTY LINK_DEPENDS "${EM_X11_HOST_BUNDLE}")
-
-# ---- probe harness bundle -----------------------------------------------
-#
-# The application-path probe imports the TypeScript API under src/, so it
-# needs its own Vite bundle. That bundle is not a runtime input, which is
-# why this target is not part of ALL. artifacts.mjs holds the dependency
-# list for both probe bundles and skips the build when one is current, so
-# calling the target twice costs nothing.
-#
-# run-child.sh calls the same script directly, so a probe run works
-# without a configured CMake build directory.
-
-set(EM_X11_PROBE_ARTIFACTS "${EM_X11_DIR}/tools/probes/tk/artifacts.mjs")
-if(EXISTS "${EM_X11_PROBE_ARTIFACTS}")
-    add_custom_target(tk_probe_app_bundle
-        COMMAND "${NODE_EXECUTABLE}" "${EM_X11_PROBE_ARTIFACTS}" --build app
-        WORKING_DIRECTORY "${EM_X11_DIR}"
-        COMMENT "Building the tcldide probe app bundle"
-        VERBATIM
-    )
-endif()

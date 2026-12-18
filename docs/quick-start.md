@@ -255,14 +255,12 @@ labels. That is the canonical "I forgot app-defaults" symptom.
 
 ## 6. The demo page
 
-An HTML entry point and a TypeScript module:
-
-[examples/xcalc/index.html](../examples/xcalc/index.html) is one `<script
-type="module">` tag pointing at `main.ts`. Vite picks up every
+An HTML entry point and a TypeScript module. A page is one `<script
+type="module">` tag pointing at the module it loads. Vite picks up every
 `examples/*/index.html` automatically as an entry.
 
 For simple programs without assets the pattern is a one-liner import plus
-the factory call. See [examples/hello/index.html](../examples/hello/index.html):
+the factory call:
 
 ```html
 <script type="module">
@@ -334,9 +332,6 @@ event queue → Xt's `WaitForSomething` → xcalc's action procs).
 - [docs/api.md](api.md) — the full `createEmX11()` /
   `emX11.fs` / `emX11.child_process.spawn` surface, including IDBFS
   persistence and tar-mount staging.
-- [docs/xorg-alignment.md](xorg-alignment.md) — what em-x11
-  implements vs. what is stubbed, and where the X protocol is
-  approximated.
 - [src/runtime/twm-launch.ts](../src/runtime/twm-launch.ts) — a
   more involved launcher with `.twmrc` staging and a multi-client
   session (Layer 3), useful as a template if your port needs a window

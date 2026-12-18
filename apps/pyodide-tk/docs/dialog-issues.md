@@ -134,6 +134,11 @@ Root cause: Emscripten's "sandwich problem" — JS frames (from ctypes, late-bin
 symbols, function pointer casts) between `WebAssembly.promising()` entry and
 `suspend` point cause SuspendError.
 
+The packages named above go up to 314.0.1. The app now pins pyodide 314.0.8,
+and `loadPyodide()` loads there, so the blocker no longer applies to the
+Python entry points the later sections describe. The sections below record the
+work that removed the need to suspend from that stack shape.
+
 ### Upstream dependencies
 
 | Item | Status | Link |
@@ -170,8 +175,8 @@ The worker runtime in `src/worker.ts` now avoids that stack shape.
   `tkinter.messagebox` expects, so `showinfo`, `askokcancel` and the other
   six helpers are unchanged at the call site.
 
-`tests/run-dialog-acceptance.mjs` is the check. It fails if the heartbeat or
-the animation frame counter stops while a dialog is open.
+A dialog that stops the heartbeat or the animation frame counter while it is
+open is the failure this fix removes.
 
 ## File and colour pickers, 2026-12-17
 
@@ -189,10 +194,10 @@ swatches plus an editable colour value and returns the RGB triplet and the
 values stock tkinter returns, an empty string for the pickers and
 `(None, None)` for the colour chooser.
 
-`tests/dialog-acceptance.mjs` covers `askopenfilename`, `asksaveasfilename`,
-`askdirectory` and `askcolor` in addition to the two message boxes. Each case
-checks the heartbeat, the animation frame counter and the value the main
-window displays after the dialog closes.
+The four pickers behave the same way as the two message boxes. A dialog
+that stops the heartbeat or the animation frame counter is the failure to
+look for, and the value the main window shows after close is the result to
+check.
 
 Direct Tcl calls such as `tk_messageBox`, `tk_getOpenFile` or `tk_chooseColor`
 from a Tcl script still keep the old shape, because those commands bypass the
@@ -220,7 +225,6 @@ stack. Called anywhere else, the loop runs directly. The loop pumps with
 the window is gone, so the dialog stays modal and the heartbeat keeps
 advancing.
 
-`tests/run-idle-acceptance.mjs` gained an About step. The demo generates
-`<<about-idle>>` on the editor's Text widget, which is the dispatch the Help
-menu performs, and the driver clicks Close. The check fails if the heartbeat
-stops while the box is open, or if the box never closes.
+The IDLE demo also opens an About box. It generates `<<about-idle>>` on the
+editor's Text widget, which is the dispatch the Help menu performs. The
+heartbeat must keep counting while the box is open and the box must close.

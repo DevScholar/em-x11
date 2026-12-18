@@ -1,6 +1,7 @@
 *.zip
 *.tar.gz
 *.tgz
+wget-log
 /tcllib*/
 /tdom/
 /rl_json/

@@ -4,9 +4,11 @@ Research date 2026-12-15, last measured 2026-12-18. Work is on a local branch, n
 
 The question is whether HardwareJS style fork support can be added to a stock Emscripten toolchain through an out-of-tree LLVM pass plugin, without editing or rebuilding Emscripten, and without mixing coroutine continuations and JSPI inside one function.
 
+The `temp/` paths below name scratch working copies in the sandbox. Those scripts are not tracked in the repository, so the paths describe where the measurements were taken rather than files a reader can open. The numbers and the conclusions stay.
+
 ## Saved sources
 
-The public pages were fetched with curl and are stored under `docs/research/sources/`. Playwright was installed as a fallback but no page needed it.
+The public pages were fetched with curl while this note was written. They are not stored in the repository; each claim below names the page it came from. Playwright was installed as a fallback but no page needed it.
 
 - `hardwarejs-toolchain.html`, `hardwarejs-toolchain.txt` from https://hardwarejs.com/toolchain/
 - `hardwarejs-home.html` from https://hardwarejs.com/
@@ -1583,7 +1585,7 @@ Not reproduced.
 
 ## Remaining gap to HardwareJS
 
-The comparison uses the captured pages in `docs/research/sources/` and the code in this tree. Each entry gives the state here, the contract the HardwareJS pages describe, and a priority for the work on em-x11. Priority one items bound every real X11 program, priority two items decide which libc paths work, and the rest can wait until a demo needs them.
+The comparison uses the captured pages named below and the code in this tree. Each entry gives the state here, the contract the HardwareJS pages describe, and a priority for the work on em-x11. Priority one items bound every real X11 program, priority two items decide which libc paths work, and the rest can wait until a demo needs them.
 
 - Heap across fork, priority one, bounded but not continuous. The kernel copies the libc static span and the arena from `__heap_base` to the break, one stride of 1 MiB per process, and a fork whose break is past the stride reports `ENOMEM` instead of starting a child. `temp/fork-heap/` measures a 32 KiB and a 768 KiB block crossing whole and a 1345712 byte break being refused. `temp/fork-grow/` measures a second property that the stride does not cover, the break is shared and cannot shrink, so a child that allocates after the fork starts at the parent break and its chunk header lands 16 bytes inside the parent block tail. Three things are open. The first is that shared break, which costs address space and puts one chunk header of one process inside another process range until the next restore. The second is the cost, because the copy walks the whole break at every switch and the stride costs 9 MiB of data segment in every module that carries the kernel. The third is the size, because no libX11 client has been built here to measure its break at the first fork. The HardwareJS fork copies the whole user memory of the address space, so the target is a per process memory with page ownership rather than one capped copy.
 - exec loads a new image, priority one. This tree execs through a host path table of fourteen modules and an exec slot, with a 128 byte path, 1024 bytes of strings, 8 arguments and 8 environment entries. The HardwareJS `binfmt_wasm` path validates a wasm32 executable, maps the image, the stack and the argument and environment blocks, and keeps loader records for `dlopen` with a versioned `hwjs.abi` manifest. A shell, Python and Tk need to start programs and load objects from a filesystem, so this is the second bound on real programs.

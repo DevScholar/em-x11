@@ -1,9 +1,8 @@
 # GLX over gl4es
 
 Phase 1 feasibility of a gl4es-backed GLX. The backend lives in
-`native/glx/glx_gl4es.c` and builds as `libGLX4ES.a`, a separate archive
-from `libGLX.a` so a demo opts in by linking it first. `examples/glx-gl4es`
-is the client that exercises it.
+`native/glx/glx_gl4es.c` and builds as `libGLX4ES.a`; a demo opts in by
+linking it. `examples/glx-gl4es` is the client that exercises it.
 
 ## Pin and license
 
@@ -108,10 +107,9 @@ which match the three `glColor3f` values. The call chain under test is
 ### glxgears as the second client
 
 `examples/glxgears-gl4es` compiles the upstream mesa-demos `glxgears.c`
-unchanged against `libGL4ES.a` and `libGLX4ES.a`. It is the same source as
-`examples/glxgears`, but with no `LEGACY_GL_EMULATION`, no display-list
-shim and no `--wrap` flags, because gl4es implements `glNewList`,
-`glCallList` and the rest itself.
+unchanged against `libGL4ES.a` and `libGLX4ES.a`. It runs with no
+`LEGACY_GL_EMULATION`, no display-list shim and no `--wrap` flags, because
+gl4es implements `glNewList`, `glCallList` and the rest itself.
 
 Three consecutive five second windows in one run reported 217.6, 168.4
 and 177.2 FPS. A second run that kept the triangle page open in another
@@ -213,7 +211,7 @@ triangle demo keeps its colours and the `glGetString` output is unchanged.
 - No `glXCreateContextAttribsARB`, pbuffers, GLX pixmaps or indirect
   rendering. Visual and FBConfig queries stay canned.
 - `glXSwapBuffers` blits the OffscreenCanvas into the X window backing
-  surface and yields once, the same path `libGLX.a` uses.
+  surface and yields once.
 - The full third-party build was not run in this round. The `emconfigure`
   probes take minutes per package in this sandbox, so the demos were built
   with `EM_X11_BUILD_THIRD_PARTY=OFF`. `glxgears` links gl4es cleanly from

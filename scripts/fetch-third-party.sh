@@ -249,6 +249,29 @@ LIBS=(
 PLANNED_FETCH=0
 PLANNED_SKIP=0
 
+# Digest of the patch files a package is built with. An empty string means no
+# patches. It is stored in the .fetched sentinel so a new or edited patch
+# invalidates a tree that was fetched before the patch existed.
+patches_digest() {
+    local name="$1"
+    local patch_dir="$REPO_ROOT/patches/$name"
+    local patch_file
+    local has_patch=0
+    [ -d "$patch_dir" ] || return 0
+    for patch_file in "$patch_dir"/*.patch; do
+        if [ -f "$patch_file" ]; then
+            has_patch=1
+            break
+        fi
+    done
+    [ "$has_patch" -eq 1 ] || return 0
+    if command -v sha256sum >/dev/null 2>&1; then
+        cat "$patch_dir"/*.patch | sha256sum | cut -d' ' -f1
+    else
+        cat "$patch_dir"/*.patch | cksum | cut -d' ' -f1
+    fi
+}
+
 if [ "$DRY_RUN" -eq 0 ]; then
     mkdir -p "$THIRD_PARTY_DIR" "$TEMP_DIR"
 fi
@@ -375,18 +398,24 @@ fetch_one() {
     fi
     local dst="$THIRD_PARTY_DIR/$name"
     local tmp="$TEMP_DIR/$name"
+    local patch_fingerprint
+    patch_fingerprint="$(patches_digest "$name")"
 
     printf '==> %s %s\n' "$name" "$ver"
 
-    # Skip if already successfully fetched on a previous run.
+    # Skip only when the tree was fetched with the same patch set, so a
+    # patch added or edited after the first run still reaches the build.
     if [ -f "$dst/.fetched" ]; then
-        if [ "$DRY_RUN" -eq 1 ]; then
-            log "would skip (already fetched)"
-            PLANNED_SKIP=$((PLANNED_SKIP + 1))
-        else
-            log "already built, skipping"
+        if [ "$(cat "$dst/.fetched")" = "$patch_fingerprint" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                log "would skip (already fetched)"
+                PLANNED_SKIP=$((PLANNED_SKIP + 1))
+            else
+                log "already built, skipping"
+            fi
+            return 0
         fi
-        return 0
+        log "patch set changed, refetching"
     fi
 
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -543,7 +572,7 @@ fetch_one() {
     # itself succeeded — a fallback-generated config.h is best-effort
     # and should not prevent a retry next time.
     if [ "$need_configure" -eq 0 ] || [ "$configure_ok" -eq 1 ]; then
-        touch "$dst/.fetched"
+        printf '%s' "$patch_fingerprint" > "$dst/.fetched"
     fi
 
     # Clean up temp. tarballs can contain read-only files that break

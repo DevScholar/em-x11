@@ -36,7 +36,8 @@ em-x11/
 ├── CMakeLists.txt             — root build: native/ + third-party/ + examples/
 ├── package.json               — scripts: postinstall, build, build:examples, dev
 ├── patches/                   — patches applied on top of upstream third-party sources
-│   └── libXt/                 —   one subdirectory per patched library
+│   ├── gl4es/                 —   one subdirectory per patched program
+│   └── rl_json/
 ├── scripts/
 │   ├── fetch-third-party.sh   — populates ignored-area/third-party/ from tarballs
 │   └── em-x11-config.cache     — autotools cache for cross-compilation configure
