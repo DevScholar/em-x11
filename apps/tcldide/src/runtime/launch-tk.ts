@@ -26,7 +26,13 @@ export interface LaunchConfig {
 
 export interface RuntimeBindings {
   c_eval(code: string): Promise<number>;
+  c_eval_queue(code: string): Promise<number>;
+  c_pending_run(): Promise<number>;
+  c_pending_state(): number;
+  c_pending_rc(): number;
+  c_pending_result(): string;
   c_result(): Promise<string>;
+  c_refusal(): Promise<string>;
   c_get_var(name: string): string | null;
   c_set_var(name: string, value: string): string | null;
 }
@@ -86,7 +92,13 @@ export async function launchRuntimeTk(config: LaunchConfig): Promise<LaunchResul
   const cwrap = (module as EmscriptenModule & CwrapModule).cwrap;
   const bindings: RuntimeBindings = {
     c_eval:    cwrap('tcldide_eval',    'number', ['string'],             { async: true }) as RuntimeBindings['c_eval'],
+    c_eval_queue:   cwrap('tcldide_eval_queue',   'number', ['string'], { async: true }) as RuntimeBindings['c_eval_queue'],
+    c_pending_run:  cwrap('tcldide_pending_run',  'number', [],         { async: true }) as RuntimeBindings['c_pending_run'],
+    c_pending_state:  cwrap('tcldide_pending_state',  'number', []) as RuntimeBindings['c_pending_state'],
+    c_pending_rc:     cwrap('tcldide_pending_rc',     'number', []) as RuntimeBindings['c_pending_rc'],
+    c_pending_result: cwrap('tcldide_pending_result', 'string', []) as RuntimeBindings['c_pending_result'],
     c_result:  cwrap('tcldide_result',  'string', []),
+    c_refusal: cwrap('tcldide_refusal', 'string', []),
     c_get_var: cwrap('tcldide_get_var', 'string', ['string'],             { async: false }) as RuntimeBindings['c_get_var'],
     c_set_var: cwrap('tcldide_set_var', 'string', ['string', 'string'],   { async: false }) as RuntimeBindings['c_set_var'],
   };

@@ -7,7 +7,10 @@
  * the JS loader calls:
  *
  *   tcldide_eval        -- Tcl_Eval into a private result slot + drain.
+ *   tcldide_eval_queue  -- run now, or hold the script until the loop frees.
+ *   tcldide_pending_run -- run the held script, refused while the loop is owned.
  *   tcldide_result      -- last captured result (or errorInfo on TCL_ERROR).
+ *   tcldide_refusal     -- reason the most recent entry was refused.
  *   tcldide_get_var     -- Tcl_GetVar in global scope.
  *   tcldide_set_var     -- Tcl_SetVar in global scope.
  *
@@ -95,20 +98,34 @@ static const char *from_cesu8(const char *src, Tcl_DString *ds) {
     return Tcl_DStringValue(ds);
 }
 
-static void set_result(const char *s) {
-    if (g_result) { free(g_result); g_result = NULL; }
+static void set_slot(char **slot, const char *s) {
+    if (*slot) { free(*slot); *slot = NULL; }
     if (s) {
         Tcl_DString ds;
         const char *out = from_cesu8(s, &ds);
         size_t n = strlen(out);
-        g_result = (char *)malloc(n + 1);
-        if (g_result) memcpy(g_result, out, n + 1);
+        *slot = (char *)malloc(n + 1);
+        if (*slot) memcpy(*slot, out, n + 1);
         Tcl_DStringFree(&ds);
     }
 }
 
-static int eval_impl(const char *code) {
-    if (!g_interp) { set_result("tcldide: interp not initialised"); return TCL_ERROR; }
+#ifdef WITH_TK
+/* A refused evaluation has no result of its own and must not replace the
+ * last successful one. The reason lives here instead, so a host reading
+ * tcldide_result after a refusal still sees the previous evaluation's
+ * output and learns the refusal from tcldide_refusal. */
+static char *g_refusal = NULL;  /* malloc'd; raw UTF-8 for JS */
+
+static void set_refusal(const char *s) { set_slot(&g_refusal, s); }
+
+static void clear_refusal(void) {
+    if (g_refusal) { free(g_refusal); g_refusal = NULL; }
+}
+#endif
+
+static int eval_impl(const char *code, char **sink) {
+    if (!g_interp) { set_slot(sink, "tcldide: interp not initialised"); return TCL_ERROR; }
     Tcl_DString ds;
     const char *cesu = to_cesu8(code, &ds);
 
@@ -147,19 +164,44 @@ static int eval_impl(const char *code) {
 #endif
 
     if (rc == TCL_OK) {
-        set_result(Tcl_GetStringResult(g_interp));
+        set_slot(sink, Tcl_GetStringResult(g_interp));
     } else {
         /* Match Pyodide's PythonError: include the traceback (errorInfo). */
         const char *info = Tcl_GetVar(g_interp, "errorInfo", TCL_GLOBAL_ONLY);
-        set_result(info ? info : Tcl_GetStringResult(g_interp));
+        set_slot(sink, info ? info : Tcl_GetStringResult(g_interp));
     }
     return rc;
 }
 
+#ifdef WITH_TK
+/* Evaluations take the loop owner lock. The frame is held for the whole
+ * call, including a tk_messageBox it suspends inside, so a second
+ * tcldide_eval that arrives while Tcl_Eval is still on the wasm stack is
+ * refused with a Tcl error. Running it anyway would re-enter the
+ * interpreter from another stack. The same lock is what keeps the rAF
+ * tick in tick() from draining events under an evaluation.
+ *
+ * A refusal does not touch the result slot. The suspended evaluation
+ * still owns that slot and overwrites it when it returns, so writing the
+ * refusal there would both lie about the refused call and lose the
+ * previous result for any host that reads it in between. */
 EMSCRIPTEN_KEEPALIVE
 int tcldide_eval(const char *code) {
-    return eval_impl(code);
+    if (!em_x11_loop_enter(EM_X11_LOOP_EVAL)) {
+        set_refusal("tcldide: another evaluation is already running");
+        return TCL_ERROR;
+    }
+    clear_refusal();
+    int rc = eval_impl(code, &g_result);
+    em_x11_loop_leave();
+    return rc;
 }
+#else
+EMSCRIPTEN_KEEPALIVE
+int tcldide_eval(const char *code) {
+    return eval_impl(code, &g_result);
+}
+#endif
 
 #ifndef WITH_TK
 /* JSPI-safe async entry point for the base (Tcl-only) build.
@@ -168,13 +210,124 @@ int tcldide_eval(const char *code) {
  * so runTclAsync can suspend across vwait / blocking after. */
 EMSCRIPTEN_KEEPALIVE
 int tcldide_eval_async(const char *code) {
-    return eval_impl(code);
+    return eval_impl(code, &g_result);
+}
+#endif
+
+#ifdef WITH_TK
+/* ---- evaluation queue --------------------------------------------------
+ *
+ * The owner lock refuses a second evaluation, which drops it. A host that
+ * reads dialog state or a result while a dialog is open has no way to run
+ * the read later, so the request is lost. The queue below holds exactly one
+ * script while the loop is owned and runs it once the owner returns.
+ *
+ * The run itself is a separate JS call (tcldide_pending_run) on the host's
+ * own JSPI-capable stack, not from the rAF tick. A held script can open a
+ * dialog, which suspends, and the tick callback cannot suspend. Keeping the
+ * run on the caller's stack is what makes that legal.
+ *
+ * The held script writes its own result slot. The owning evaluation has
+ * already copied its result by the time it returns, so neither call can
+ * overwrite the other. */
+
+#define TCLDIDE_EVAL_QUEUED 101
+#define TCLDIDE_EVAL_QUEUE_FULL 102
+
+#define TCLDIDE_PENDING_EMPTY 0
+#define TCLDIDE_PENDING_WAITING 1
+#define TCLDIDE_PENDING_DONE 2
+#define TCLDIDE_PENDING_RUNNING 3
+
+static char *g_pending_code = NULL;
+static char *g_pending_result = NULL;
+static int g_pending_rc = TCL_ERROR;
+static int g_pending_state = TCLDIDE_PENDING_EMPTY;
+
+/* Run now when nothing owns the loop, otherwise hold the script. Returns
+ * the eval return code, TCLDIDE_EVAL_QUEUED when held, or
+ * TCLDIDE_EVAL_QUEUE_FULL when another script is already held. */
+EMSCRIPTEN_KEEPALIVE
+int tcldide_eval_queue(const char *code) {
+    if (!em_x11_loop_is_evaluating() && !em_x11_loop_is_blocking())
+        return tcldide_eval(code);
+
+    if (g_pending_state == TCLDIDE_PENDING_WAITING ||
+        g_pending_state == TCLDIDE_PENDING_RUNNING) {
+        set_refusal("tcldide: an evaluation is already queued");
+        return TCLDIDE_EVAL_QUEUE_FULL;
+    }
+    if (!code || !*code) {
+        set_refusal("tcldide: empty evaluation");
+        return TCL_ERROR;
+    }
+
+    size_t n = strlen(code);
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) {
+        set_refusal("tcldide: out of memory queueing the evaluation");
+        return TCL_ERROR;
+    }
+    memcpy(copy, code, n + 1);
+
+    free(g_pending_code);
+    g_pending_code = copy;
+    if (g_pending_result) { free(g_pending_result); g_pending_result = NULL; }
+    g_pending_rc = TCL_ERROR;
+    g_pending_state = TCLDIDE_PENDING_WAITING;
+    clear_refusal();
+    return TCLDIDE_EVAL_QUEUED;
+}
+
+/* Run the held script. Returns TCLDIDE_PENDING_DONE when it ran,
+ * TCLDIDE_PENDING_WAITING when the loop is still owned, and
+ * TCLDIDE_PENDING_EMPTY when nothing is held. The caller retries on
+ * WAITING; a script that suspends inside this call keeps it on the stack
+ * until the dialog it opened closes. */
+EMSCRIPTEN_KEEPALIVE
+int tcldide_pending_run(void) {
+    if (g_pending_state != TCLDIDE_PENDING_WAITING || !g_pending_code)
+        return TCLDIDE_PENDING_EMPTY;
+    if (!em_x11_loop_enter(EM_X11_LOOP_EVAL))
+        return TCLDIDE_PENDING_WAITING;
+
+    char *code = g_pending_code;
+    g_pending_code = NULL;
+    g_pending_state = TCLDIDE_PENDING_RUNNING;
+    g_pending_rc = eval_impl(code, &g_pending_result);
+    free(code);
+    em_x11_loop_leave();
+    g_pending_state = TCLDIDE_PENDING_DONE;
+    return TCLDIDE_PENDING_DONE;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int tcldide_pending_state(void) { return g_pending_state; }
+
+EMSCRIPTEN_KEEPALIVE
+int tcldide_pending_rc(void) { return g_pending_rc; }
+
+EMSCRIPTEN_KEEPALIVE
+const char *tcldide_pending_result(void) {
+    return g_pending_result ? g_pending_result : "";
 }
 #endif
 
 EMSCRIPTEN_KEEPALIVE
 const char *tcldide_result(void) {
     return g_result ? g_result : "";
+}
+
+/* Empty unless the most recent tcldide_eval was refused by the loop owner
+ * lock. A successful entry clears it, so a host can tell a real Tcl error
+ * (result slot written) from a refusal (only this slot written). */
+EMSCRIPTEN_KEEPALIVE
+const char *tcldide_refusal(void) {
+#ifdef WITH_TK
+    return g_refusal ? g_refusal : "";
+#else
+    return "";
+#endif
 }
 
 /* get/set return raw UTF-8 to JS (so emoji round-trip cleanly through
@@ -262,8 +415,10 @@ void tcldide_push_key_text(const char *utf8) {
  * this pump from stealing events: while tkwait, vwait or tk_messageBox
  * is suspended in the wait core, a blocking frame is on the loop stack
  * and the core refuses the outer frame, so the dialog keeps the
- * ButtonPress it is waiting for. Refusals are counted rather than
- * silent, so a host can tell "no events" from "not allowed to pump".
+ * ButtonPress it is waiting for. An evaluation frame refuses the pump
+ * the same way, because the evaluation owns the interpreter until it
+ * returns. Refusals are counted rather than silent, so a host can tell
+ * "no events" from "not allowed to pump".
  *
  * Tcl uses its default UNIX notifier (tclUnixNotfy.c), whose select()
  * lands in em-x11's poll.c override and therefore in the same wait
@@ -347,7 +502,7 @@ int main(int argc, char **argv) {
      * main window is realised before the first user eval. The rAF tick
      * will keep driving events thereafter. */
     drain_tcl_events(TCLDIDE_BATCH_EVENTS);
-    set_result("");
+    set_slot(&g_result, "");
 
     /* emscripten_set_main_loop schedules tick() at rAF rate and returns.
      * Module.noExitRuntime keeps the runtime alive so cwrap'd entry

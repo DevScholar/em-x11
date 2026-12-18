@@ -17,6 +17,8 @@
 #include <string.h>
 
 extern int em_x11_fork_demo(void);
+extern int forkable_kernel_arena_bytes(void);
+extern int forkable_kernel_arena_limit(void);
 
 static XtAppContext demo_app;
 static Widget demo_shell;
@@ -83,6 +85,12 @@ int main(int argc, char** argv) {
   int child = codes % 10000;
   printf("fork-hello: parent %d child %d\n", parent, child);
 
+  // The largest break the client reached while it forked. It is the number that
+  // decides whether the arena stride covers a toolkit client.
+  int heap_peak = forkable_kernel_arena_bytes();
+  int heap_limit = forkable_kernel_arena_limit();
+  printf("fork-hello: heap peak %d limit %d\n", heap_peak, heap_limit);
+
   char title[64];
   snprintf(title, sizeof(title), "em-x11 fork %d/%d", parent, child);
   XStoreName(XtDisplay(demo_shell), XtWindow(demo_shell), title);
@@ -91,6 +99,12 @@ int main(int argc, char** argv) {
   snprintf(text, sizeof(text), "parent exit %d   child exit %d", parent, child);
   XDrawString(XtDisplay(demo_shell), XtWindow(demo_shell), demo_gc, 24, 330, text,
               (int)strlen(text));
+
+  char heap_text[64];
+  snprintf(heap_text, sizeof(heap_text), "heap peak %d limit %d", heap_peak,
+           heap_limit);
+  XDrawString(XtDisplay(demo_shell), XtWindow(demo_shell), demo_gc, 24, 360,
+              heap_text, (int)strlen(heap_text));
   XFlush(XtDisplay(demo_shell));
   return 0;
 }

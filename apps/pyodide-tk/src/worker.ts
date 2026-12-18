@@ -432,6 +432,7 @@ async function boot(
    */
   await py.runPythonAsync(`
 import tkinter, asyncio, js, ctypes
+import tkinter.messagebox as _em_x11_messagebox
 from pyodide.ffi import run_sync, create_once_callable
 
 # Emscripten has no LANG/LC_ALL; Tcl defaults to iso8859-1.
@@ -519,6 +520,61 @@ def _em_x11_quit(self):
         pass
 tkinter.Misc.quit = _em_x11_quit
 
+# Deferred command callbacks.
+#
+# A dialog cannot open from inside a Tcl dispatch: tkwait reaches the
+# side module poll(), and JSPI refuses to suspend across the JS
+# trampolines between the side modules and Pyodide, so the page dies
+# with SuspendError. Running the same callback one pump tick later, on a
+# wasm stack that holds only main module frames, removes those frames
+# and lets a modal dialog yield while it is open.
+#
+# Only callbacks without substitution are deferred: -command and after
+# handlers ignore their return value, while validation and binding
+# callbacks (which pass a substitution string) still have to answer
+# synchronously inside Tcl.
+_em_x11_pending = []
+_em_x11_in_dispatch = [False]
+
+_em_x11_orig_register = tkinter.Misc._register
+def _em_x11_register(self, func, subst=None, needcleanup=1):
+    if subst is None:
+        wrapper = tkinter.CallWrapper(func, None, self)
+        def _em_x11_enqueue(*args):
+            # Outside Tcl dispatch there is nothing to defer around, and
+            # traces and other synchronous callers rely on the callback
+            # having run when the Tcl call returns.
+            if _em_x11_in_dispatch[0]:
+                _em_x11_pending.append((wrapper, args))
+            else:
+                wrapper(*args)
+        return _em_x11_orig_register(self, _em_x11_enqueue, None, needcleanup)
+    return _em_x11_orig_register(self, func, subst, needcleanup)
+tkinter.Misc._register = _em_x11_register
+
+def _em_x11_pump_events(tkapp, budget=256):
+    handled = 0
+    _em_x11_in_dispatch[0] = True
+    try:
+        while handled < budget:
+            try:
+                if not tkapp.dooneevent(2):
+                    break
+            except Exception:
+                break
+            handled += 1
+    finally:
+        _em_x11_in_dispatch[0] = False
+    return handled
+
+def _em_x11_run_pending(limit=64):
+    handled = 0
+    while _em_x11_pending and handled < limit:
+        wrapper, args = _em_x11_pending.pop(0)
+        handled += 1
+        wrapper(*args)
+    return handled
+
 def _em_x11_misc_mainloop(self, n=0):
     target = _em_x11_quit_count[0]
     tkapp = self.tk
@@ -530,17 +586,10 @@ def _em_x11_misc_mainloop(self, n=0):
             # TCL_DONT_WAIT.  Loop until queue is empty to avoid the
             # one-event-per-frame stall that stretches widget
             # realize/map/expose to seconds.
-            drained = 0
             if (_em_x11_eq is None or
                 not _em_x11_eq.em_x11_is_blocking_in_poll()):
-                while drained < 256:
-                    try:
-                        got = tkapp.dooneevent(2)
-                    except Exception:
-                        break
-                    if not got:
-                        break
-                    drained += 1
+                _em_x11_pump_events(tkapp)
+            _em_x11_run_pending()
             # Yield to the browser event loop so rAF fires, input
             # arrives, and the page stays responsive.  5ms matches
             # typical rAF intervals and keeps idle CPU near zero.
@@ -556,6 +605,91 @@ def _em_x11_module_mainloop(n=0):
         return None
     return _em_x11_misc_mainloop(root, n)
 tkinter.mainloop = _em_x11_module_mainloop
+
+# Modal message boxes.
+#
+# Tk's own tk_messageBox blocks in tkwait, whose select() reaches
+# libem_x11's poll() inside a side module, and that wait cannot suspend.
+# The Python entry points are routed to a Toplevel dialog whose loop
+# yields the way the mainloop does. The button set per type and the
+# returned names (ok, cancel, yes, no, retry, abort, ignore) match
+# tkinter.messagebox, so callers need no change.
+_EM_X11_MESSAGEBOX_BUTTONS = {
+    'ok': ('ok',),
+    'okcancel': ('ok', 'cancel'),
+    'retrycancel': ('retry', 'cancel'),
+    'yesno': ('yes', 'no'),
+    'yesnocancel': ('yes', 'no', 'cancel'),
+    'abortretryignore': ('abort', 'retry', 'ignore'),
+}
+
+def _em_x11_messagebox_show(title=None, message=None, _icon=None, _type=None, **options):
+    parent = options.get('parent') or tkinter._default_root
+    if parent is None:
+        raise RuntimeError('messagebox: no default root window')
+    names = _EM_X11_MESSAGEBOX_BUTTONS.get(_type or 'ok', ('ok',))
+    default_name = options.get('default')
+    answer = [None]
+
+    dialog = tkinter.Toplevel(parent)
+    dialog.title(title if title is not None else 'Message')
+    dialog.configure(bg='#ffffff', highlightbackground='#8a8a8a',
+                     highlightthickness=1)
+    dialog.resizable(False, False)
+    try:
+        dialog.transient(parent.winfo_toplevel())
+    except Exception:
+        pass
+
+    text = '' if message is None else str(message)
+    detail = options.get('detail')
+    if detail:
+        text = text + '\\n\\n' + str(detail)
+    tkinter.Label(dialog, text=text, font=('Helvetica', 15), bg='#ffffff',
+                  justify='left', anchor='w', wraplength=420, padx=24, pady=20).pack(
+        fill='both', expand=1)
+
+    row = tkinter.Frame(dialog, bg='#ffffff')
+    row.pack(padx=24, pady=(0, 20))
+
+    def _em_x11_answer(name):
+        answer[0] = name
+
+    for name in names:
+        button = tkinter.Button(row, text=name.capitalize(),
+                                font=('Helvetica', 16), padx=28, pady=12,
+                                default='active' if name == default_name else 'normal')
+        button.configure(command=lambda n=name: _em_x11_answer(n))
+        button.pack(side='left', padx=8)
+
+    dialog.bind('<Return>', lambda event: _em_x11_answer(default_name or names[0]))
+    if 'cancel' in names:
+        dialog.bind('<Escape>', lambda event: _em_x11_answer('cancel'))
+
+    dialog.update_idletasks()
+    width = dialog.winfo_reqwidth()
+    height = dialog.winfo_reqheight()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+    y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
+    dialog.geometry('+%d+%d' % (x, y))
+    dialog.lift()
+    dialog.update_idletasks()
+
+    try:
+        while answer[0] is None:
+            _em_x11_pump_events(parent.tk)
+            _em_x11_run_pending()
+            if answer[0] is None:
+                run_sync(asyncio.sleep(0.005))
+    finally:
+        try:
+            dialog.destroy()
+        except Exception:
+            pass
+
+    return answer[0] if answer[0] is not None else 'ok'
+
+_em_x11_messagebox._show = _em_x11_messagebox_show
 `);
 
   /* --- Stage: run the user's app ---
@@ -571,6 +705,16 @@ tkinter.mainloop = _em_x11_module_mainloop
    * alive after the demo function returns.
    */
   post({ type: 'ready' });
+
+  /* Demo → host state channel. Demo code calls
+   * js.__pyodideTkPublish(jsonString); the harness mirrors the payload on
+   * globalThis.__pyodideTkDemoState and dispatches a
+   * pyodide-tk-demo-state event on the page. A string keeps the payload
+   * structured-clone safe and lets the demo pick its own schema. */
+  (globalThis as Record<string, unknown>).__pyodideTkPublish = (json: string): void => {
+    post({ type: 'demoState', json });
+  };
+
   await py.runPythonAsync(demoCode);
 
   /* --- Stage: drain helper ---

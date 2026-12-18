@@ -13,6 +13,7 @@ Built on top of [Pyodide](https://pyodide.org/); Tk's X11 calls are handled by t
 - Linux
 - Emscripten 5.0.3 (`emcc` must be on `PATH`)
 - Node.js ≥ 20, pnpm ≥ 9
+- GNU make, autoconf, and a host C compiler. The Makefile regenerates the Tcl and Tk configure scripts and runs `makestrs`, so `make`, `autoconf`, `m4`, `ar` and `ld` must resolve on `PATH`.
 - The parent em-x11 tree (the Makefile auto-builds its native/ subset — no manual build needed)
 - `apps/tcldide` present (**optional** — only needed for `::tcldide::*` Tcl→DOM commands)
 - curl + tar — xbuildenv (wasm CPython headers) is auto-downloaded by `setup`
@@ -40,13 +41,30 @@ pnpm --filter @devscholar/pyodide-tk run build   # build:native → stage-assets
 pnpm --filter @devscholar/pyodide-tk run dev
 ```
 
+# Tests
+
+`tests/run-dialog-acceptance.mjs` starts Vite, opens
+`tests/dialog-acceptance.html` in headless Chrome through Puppeteer, clicks
+the Tk buttons and the message box buttons on the canvas, and asserts that
+the heartbeat and the animation frame counter keep advancing while the
+dialog is open and that the return value reaches the main window. It exits
+non-zero on a failed check.
+
+```bash
+pnpm --filter @devscholar/pyodide-tk run acceptance:dialog
+```
+
+`apps/pyodide-tk/examples/dialog-acceptance/` is the demo the driver runs.
+`CHROME` overrides the browser binary and `ACCEPTANCE_ARTIFACTS` the
+screenshot directory.
+
 # Known Issues
 
 These are known issues that remain unresolved despite repeated attempts.
 
 - In EmX11, running both TWM and Tcldide simultaneously causes the web page to freeze.
 
-- When attempting to open any dialog box in Common Dialogs, the web page freezes. (See [dialog-issues.md](docs/dialog-issues.md) for details.)
+- Message boxes work, but the file dialogs and the colour chooser still freeze: they call `tk_getOpenFile`, `tk_getSaveFile` and `tk_chooseColor`, which block inside Tcl the way `tk_messageBox` used to. See [dialog-issues.md](docs/dialog-issues.md) for the mechanism and the fix applied to message boxes.
 
 # License
 

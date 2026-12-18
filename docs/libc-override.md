@@ -66,6 +66,18 @@ host, which uses it to keep its outer pump out of a nested loop.
 `em_x11_loop_enter(EM_X11_LOOP_OUTER)` is refused while a blocking frame
 is on the stack, which is the tkwait and tk_messageBox case.
 
+An application entry that evaluates Tcl holds `EM_X11_LOOP_EVAL` for the
+whole call, a dialog it suspends inside included. That frame is the same
+lock the pump obeys, so `tcldide_eval` and its rAF pump cannot both
+claim the event stream. A second entry is refused while the frame is on
+the stack, because Tcl keeps `Tcl_Eval` on the wasm stack across the
+suspension and does not support re-entering the interpreter from another
+one. `tcldide_eval` turns the refusal into a Tcl error, which is the
+deterministic answer a host can log and retry after the first call
+returns. `em_x11_loop_is_evaluating()` reports the same state to C
+callers. Nested loops inside the owning frame (`EM_X11_LOOP_NESTED`) are
+not affected: tkwait and tk_messageBox keep stacking on it.
+
 **Display fd registry**: `em_x11_poll_register_display_fd()` maps self-pipe
 read ends to `Display*`. poll checks the ring buffer directly
 (`event_head != event_tail`) rather than reading the pipe, preserving the
@@ -100,6 +112,7 @@ in wasm and pinning the worker.
 |---|---|
 | `em_x11_loop_enter` / `em_x11_loop_leave` | push and pop a loop frame |
 | `em_x11_loop_is_blocking` | any blocking frame on the stack |
+| `em_x11_loop_is_evaluating` | any evaluation frame on the stack |
 | `em_x11_wait` | the wait itself |
 | `em_x11_wait_set_yield` | replace `emscripten_sleep` with a host suspension point; used by pyodide-tk and tcldide |
 | `em_x11_pump_step` | JS-facing polling step; delivers signals and reports queue depth |

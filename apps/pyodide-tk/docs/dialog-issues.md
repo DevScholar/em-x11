@@ -146,3 +146,33 @@ After these land, Pyodide's `loadDynlib` will also need to wrap side-module
 exports with `WebAssembly.promising` so ctypes→side module→suspend chains work.
 At that point, `emscripten_sleep` in poll.c should work directly, no SAB ring
 needed.
+
+## Message boxes, 2026-12-16
+
+The boundary problem above is still real. A Tk callback runs under Tcl
+frames, and `tkwait` reaches `libem_x11`'s `poll()` from there. JSPI refuses
+to suspend across the JS trampolines between the side modules and Pyodide, so
+the first message box killed the worker with `SuspendError: trying to suspend
+JS frames`.
+
+The worker runtime in `src/worker.ts` now avoids that stack shape.
+
+- `tkinter.Misc._register` defers command callbacks that carry no
+  substitution. The Tcl command appends the callback and its arguments to a
+  queue, and the pump calls it on the next tick from the top of the Python
+  stack, where only main module frames are live. A modal loop opened there
+  can yield with `run_sync`, the same mechanism the patched mainloop already
+  uses. Callbacks reached outside a Tcl dispatch still run immediately, so
+  variable traces keep their synchronous behaviour.
+- `tkinter.messagebox._show` is routed to a Toplevel dialog with its own
+  event loop. The loop drains with `dooneevent(DONT_WAIT)`, runs queued
+  callbacks and yields every 5 ms. The return names are the ones
+  `tkinter.messagebox` expects, so `showinfo`, `askokcancel` and the other
+  six helpers are unchanged at the call site.
+
+`tests/run-dialog-acceptance.mjs` is the check. It fails if the heartbeat or
+the animation frame counter stops while a dialog is open.
+
+Still unsupported. `filedialog` and `colorchooser` call Tcl commands that
+block inside `tkwait`, and a direct `tk_messageBox` call from Tcl script code
+keeps the old shape. Both need the same treatment, which is the next step.

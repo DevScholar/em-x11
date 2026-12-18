@@ -102,6 +102,7 @@ export async function runTkSuite(options = {}) {
 
   const evalAsync = Module.cwrap('tcldide_eval', 'number', ['string'], { async: true });
   const resultText = Module.cwrap('tcldide_result', 'string', []);
+  const refusalText = Module.cwrap('tcldide_refusal', 'string', []);
   const getVar = Module.cwrap('tcldide_get_var', 'string', ['string']);
   const pumpTicks = Module.cwrap('tcldide_pump_ticks', 'number', []);
   const pumpRefusals = Module.cwrap('tcldide_pump_refusals', 'number', []);
@@ -485,6 +486,192 @@ export async function runTkSuite(options = {}) {
       } catch (error) {
         record('both dialogs complete in nesting order', false, String(error));
       }
+    }
+  }
+
+  /* ---- evaluation owner lock against a real tk_messageBox ------------- */
+  /* The frame stack is read from C rather than inferred from timing, so a
+   * lock that is held or released at the wrong moment fails here even when
+   * the dialog still returns. */
+  const loopDepth = Module.cwrap('em_x11_loop_depth', 'number', []);
+  const isEvaluating = Module.cwrap('em_x11_loop_is_evaluating', 'number', []);
+  const queueEval = Module.cwrap('tcldide_eval_queue', 'number', ['string'], { async: true });
+  const pendingRun = Module.cwrap('tcldide_pending_run', 'number', [], { async: true });
+  const pendingState = Module.cwrap('tcldide_pending_state', 'number', []);
+  const pendingRc = Module.cwrap('tcldide_pending_rc', 'number', []);
+  const pendingResult = Module.cwrap('tcldide_pending_result', 'string', []);
+
+  {
+    record('the owner lock is free before any evaluation',
+      isEvaluating() === 0 && loopDepth() <= 1,
+      `evaluating=${isEvaluating()} depth=${loopDepth()}`);
+
+    /* Seed the result slot with a known value. A refusal must leave this
+     * text in place, which is the whole point of the separate refusal
+     * buffer. */
+    const seed = await evaluate('expr {11 * 13}', 'seed result');
+
+    const code = [
+      'proc probe_lock_box {} {',
+      '  set saved_scaling [tk scaling]',
+      '  tk scaling 2.0',
+      '  set saved_padding [ttk::style configure TButton -padding]',
+      '  ttk::style configure TButton -padding {28 14}',
+      '  update idletasks',
+      '  set ::probe_lock_geom ""',
+      '  set ::probe_lock_answer ""',
+      '  set ::probe_lock_closed 0',
+      '  set code [catch {',
+      '    after 120 {',
+      '      if {[winfo exists .__tk__messagebox.ok]} {',
+      '        set ::probe_lock_geom [list [winfo id .__tk__messagebox.ok] \\',
+      '          [winfo width .__tk__messagebox.ok] [winfo height .__tk__messagebox.ok] \\',
+      '          [winfo rootx .__tk__messagebox.ok] [winfo rooty .__tk__messagebox.ok]]',
+      '      }',
+      '    }',
+      '    set ::probe_lock_answer [tk_messageBox -type okcancel \\',
+      '      -message "owner lock" -default ok]',
+      '  } answer opts]',
+      '  set ::probe_lock_closed 1',
+      '  catch {ttk::style configure TButton -padding $saved_padding}',
+      '  tk scaling $saved_scaling',
+      '  update idletasks',
+      '  if {$code} { return -options $opts $answer }',
+      '  return $answer',
+      '}',
+      'probe_lock_box',
+    ].join('\n');
+
+    let settled = false;
+    const running = evalAsync(code).then((rc) => {
+      settled = true;
+      return { rc, text: resultText() };
+    });
+
+    const geometry = await waitForGeometry('probe_lock_geom', 6000);
+    if (!geometry) {
+      let detail = 'tk_messageBox button never appeared';
+      try {
+        const outcome = await withTimeout(running, 1500, 'lock dialog');
+        detail += `; eval rc=${outcome.rc} result=${JSON.stringify(outcome.text)}`;
+      } catch (error) {
+        detail += `; eval still running (${String(error)})`;
+      }
+      record('an evaluation holds the owner lock while it waits in tk_messageBox',
+        false, detail);
+      record('a second evaluation is refused while the dialog waits', false, 'no dialog to wait on');
+      record('a refused evaluation leaves the previous result untouched', false, 'no dialog to wait on');
+      record('the refused entry leaves the suspended interpreter alone', false, 'no dialog to wait on');
+      record('a second evaluation is held while the dialog waits', false, 'no dialog to wait on');
+      record('a second held script is refused until the first runs', false, 'no dialog to wait on');
+      record('the held evaluation runs once the dialog closes', false, 'no dialog to wait on');
+      record('tk_messageBox returns the clicked button under the owner lock', false, 'no dialog to wait on');
+      record('the owner lock is released when the dialog closes', false, 'no dialog to wait on');
+      record('evaluation works again once the lock is released', false, 'no dialog to wait on');
+      await withTimeout(running.catch(() => {}), 3000, 'lock dialog').catch(() => {});
+    } else {
+      await sleep(80);
+      record('an evaluation holds the owner lock while it waits in tk_messageBox',
+        isEvaluating() === 1 && loopDepth() >= 1 && !settled &&
+          geometry.width >= 60 && geometry.height >= 30,
+        `evaluating=${isEvaluating()} depth=${loopDepth()} settled=${settled} button=${geometry.width}x${geometry.height}`);
+
+      const refused = await evaluate('set probe_lock_second 2', 'second eval', 4000);
+      record('a second evaluation is refused while the dialog waits',
+        refused.rc === 1 &&
+          refusalText().startsWith('tcldide: another evaluation is already running'),
+        `rc=${refused.rc} refusal=${JSON.stringify(refusalText())} elapsed=${refused.elapsed.toFixed(0)}ms`);
+
+      record('a refused evaluation leaves the previous result untouched',
+        seed.text === '143' && refused.text === seed.text,
+        `seeded=${JSON.stringify(seed.text)} slot=${JSON.stringify(refused.text)}`);
+
+      const secondVar = getVar('probe_lock_second') ?? '';
+      record('the refused entry leaves the suspended interpreter alone',
+        secondVar === '' && !settled && isEvaluating() === 1,
+        `probe_lock_second=${JSON.stringify(secondVar)} settled=${settled} evaluating=${isEvaluating()}`);
+
+      /* A host that reads dialog state has to be able to run the read
+       * later. The queue holds the script and a second request finds the
+       * queue full instead of overwriting it. */
+      const queuedRc = await withTimeout(
+        queueEval('set probe_lock_queued 2'), 4000, 'queued eval');
+      record('a second evaluation is held while the dialog waits',
+        queuedRc === 101 && pendingState() === 1 && !settled,
+        `rc=${queuedRc} state=${pendingState()} settled=${settled}`);
+      const queueFullRc = await withTimeout(
+        queueEval('set probe_lock_queued 3'), 4000, 'second queued eval');
+      record('a second held script is refused until the first runs',
+        queueFullRc === 102 && pendingState() === 1,
+        `rc=${queueFullRc} state=${pendingState()}`);
+
+      clickAt(geometry);
+      try {
+        const outcome = await withTimeout(running, 6000, 'lock dialog');
+        record('tk_messageBox returns the clicked button under the owner lock',
+          outcome.rc === 0 && outcome.text === 'ok',
+          `rc=${outcome.rc} result=${JSON.stringify(outcome.text)} button=${geometry.width}x${geometry.height} at +${geometry.rootX}+${geometry.rootY}`);
+      } catch (error) {
+        record('tk_messageBox returns the clicked button under the owner lock', false,
+          String(error));
+      }
+
+      /* The held script runs only after the owner returns, on this stack,
+       * so a held dialog could still suspend. */
+      let runStatus = 1;
+      const runDeadline = performance.now() + 2000;
+      while (performance.now() < runDeadline && runStatus === 1) {
+        runStatus = await pendingRun();
+        if (runStatus === 1) await sleep(8);
+      }
+      record('the held evaluation runs once the dialog closes',
+        runStatus === 2 && pendingRc() === 0 && pendingResult() === '2' &&
+          (getVar('probe_lock_queued') ?? '') === '2',
+        `status=${runStatus} rc=${pendingRc()} result=${JSON.stringify(pendingResult())} var=${JSON.stringify(getVar('probe_lock_queued'))}`);
+
+      record('the owner lock is released when the dialog closes',
+        isEvaluating() === 0 && loopDepth() <= 1,
+        `evaluating=${isEvaluating()} depth=${loopDepth()}`);
+
+      const after = await evaluate('set probe_lock_after 7', 'post-lock eval', 4000);
+      record('evaluation works again once the lock is released',
+        after.rc === 0 && after.text === '7',
+        `rc=${after.rc} result=${JSON.stringify(after.text)}`);
+    }
+  }
+
+  /* ---- the same lock without a dialog, on a suspended vwait ----------- */
+  {
+    const code = [
+      'proc probe_lock_plain {} {',
+      '  set ::probe_lock_timer 0',
+      '  after 400 {set ::probe_lock_timer 1}',
+      '  vwait ::probe_lock_timer',
+      '  return done',
+      '}',
+      'probe_lock_plain',
+    ].join('\n');
+
+    let settled = false;
+    const running = evalAsync(code).then((rc) => {
+      settled = true;
+      return { rc, text: resultText() };
+    });
+
+    await sleep(60);
+    const refused = await evaluate('set probe_lock_timer_second 1', 'vwait second eval', 4000);
+    record('a suspended vwait owns the lock the same way a dialog does',
+      !settled && refused.rc === 1 &&
+        refusalText().startsWith('tcldide: another evaluation is already running'),
+      `settled=${settled} evaluating=${isEvaluating()} rc=${refused.rc} refusal=${JSON.stringify(refusalText())} slot=${JSON.stringify(refused.text)}`);
+
+    try {
+      const outcome = await withTimeout(running, 5000, 'plain lock eval');
+      record('the owning evaluation still finishes and drops its frame',
+        outcome.rc === 0 && outcome.text === 'done' && isEvaluating() === 0,
+        `rc=${outcome.rc} result=${JSON.stringify(outcome.text)} evaluating=${isEvaluating()} depth=${loopDepth()}`);
+    } catch (error) {
+      record('the owning evaluation still finishes and drops its frame', false, String(error));
     }
   }
 

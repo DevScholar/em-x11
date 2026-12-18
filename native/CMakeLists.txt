@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+
 # em-x11's Xlib implementation, split into the same archive set a real X
 # system ships, so demos and downstream consumers can link with the
 # standard `-lX11 -lXext -lXrender -lXft -lfontconfig -lGLX` flags

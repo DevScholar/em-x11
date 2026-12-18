@@ -190,6 +190,11 @@ export type WorkerInboundMessage =
 export interface LogMessage { type: 'log'; line: string; }
 export interface ReadyMessage { type: 'ready'; }
 export interface ErrorMessage { type: 'error'; message: string; }
+/** Demo code published a JSON string through `js.__pyodideTkPublish`.
+ *  The harness keeps the last payload on `globalThis.__pyodideTkDemoState`
+ *  and dispatches a `pyodide-tk-demo-state` event, so a demo can expose
+ *  widget state to its page without inventing a per-demo channel. */
+export interface DemoStateMessage { type: 'demoState'; json: string; }
 
 export type WorkerOutboundMessage =
   | LogMessage
@@ -197,4 +202,5 @@ export type WorkerOutboundMessage =
   | ErrorMessage
   | ImeControlMessage
   | ClipboardWriteMessage
-  | CursorChangeMessage;
+  | CursorChangeMessage
+  | DemoStateMessage;

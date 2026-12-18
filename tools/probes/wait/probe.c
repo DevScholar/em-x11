@@ -75,6 +75,20 @@ int probe_dialog(int timeout_ms) {
   return status;
 }
 
+/* Evaluation frame, the shape tcldide_eval uses under Tk. It holds the
+ * interpreter and the event stream until the eval returns, including a
+ * dialog the eval suspends inside. */
+EMSCRIPTEN_KEEPALIVE
+int probe_eval_enter(void) {
+  return em_x11_loop_enter(EM_X11_LOOP_EVAL) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void probe_eval_leave(void) { em_x11_loop_leave(); }
+
+EMSCRIPTEN_KEEPALIVE
+int probe_evaluating(void) { return em_x11_loop_is_evaluating() ? 1 : 0; }
+
 int main(void) { return 0; }
 
 /* ---- event budget ------------------------------------------------------

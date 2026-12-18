@@ -28,11 +28,12 @@ import type { EmX11 } from '../../../src/index.js';
 import type { EmscriptenModule } from '../../../src/types/emscripten.js';
 
 import { TclError } from './errors.js';
-import { makeEval, makeEvalBase } from './runtime/eval.js';
+import { makeEval, makeEvalBase, type QueuedEvalOptions } from './runtime/eval.js';
 import { makeGlobals, type TcldideGlobals } from './runtime/globals.js';
 import { makeCanvas, type TcldideCanvas } from './runtime/canvas.js';
 
 export { TclError } from './errors.js';
+export type { QueuedEvalOptions } from './runtime/eval.js';
 export type { TcldideGlobals } from './runtime/globals.js';
 export type { TcldideCanvas } from './runtime/canvas.js';
 
@@ -80,6 +81,11 @@ export interface TcldideAPI {
   runTcl(code: string): string;
   /** Run a Tcl script asynchronously. JSPI-native, works in all browsers. */
   runTclAsync(code: string): Promise<string>;
+  /** Tk mode only. Runs now, or holds the script until the evaluation that
+   *  owns the interpreter returns, then resolves with its result. Use this
+   *  for a read that can arrive while a dialog is open, where runTclAsync
+   *  would be refused and the request lost. */
+  runTclQueued?(code: string, options?: QueuedEvalOptions): Promise<string>;
 
   /** Tcl global namespace, mirroring `pyodide.globals`. */
   readonly globals: TcldideGlobals;
@@ -120,7 +126,7 @@ export async function loadTcldide(config: TcldideConfig = {}): Promise<TcldideAP
     };
     const { emX11, module, bindings, tclVersion, tkVersion } = await launchRuntimeTk(launchConfig);
 
-    const { runTcl, runTclAsync } = makeEval(bindings);
+    const { runTcl, runTclAsync, runTclQueued } = makeEval(bindings);
     const globals = makeGlobals(bindings, runTcl);
     const canvas  = makeCanvas(emX11);
 
@@ -135,6 +141,7 @@ export async function loadTcldide(config: TcldideConfig = {}): Promise<TcldideAP
       module,
       runTcl,
       runTclAsync,
+      runTclQueued,
       globals,
       canvas,
       registerJsFunc: (fn) => funcs.push(fn) - 1,

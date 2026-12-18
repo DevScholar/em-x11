@@ -19,6 +19,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "smoke:node": "node tests/node-load/smoke.mjs",
+    "acceptance:dialog": "node tests/run-dialog-acceptance.mjs",
     "stage-assets": "bash scripts/stage-assets.sh",
     "clean:all": "rimraf build dist node_modules ignored-area"
   },

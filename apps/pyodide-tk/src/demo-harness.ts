@@ -142,6 +142,15 @@ export function runDemo(opts: RunDemoOptions): DemoHandle {
       case 'cursorChange':
         canvas.style.cursor = msg.css;
         break;
+      case 'demoState': {
+        /* Demo-owned state channel: last payload stays on the page so a
+         * driver can read it without subscribing first, and the event
+         * lets a listener react to each update. */
+        const scope = globalThis as Record<string, unknown>;
+        scope.__pyodideTkDemoState = msg.json;
+        globalThis.dispatchEvent(new CustomEvent('pyodide-tk-demo-state', { detail: msg.json }));
+        break;
+      }
     }
   }, { signal });
 

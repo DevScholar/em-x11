@@ -14,7 +14,10 @@ cd "$(dirname "$0")/.."
 LIB=build/install/lib
 TKD=build/_tkinter
 PUB=public/pyodide-tk-assets
+# pnpm hoists dependencies to the workspace root, so the app-local path is
+# empty in a pnpm workspace checkout. Accept either location.
 PYNM=node_modules/pyodide
+[[ -d $PYNM ]] || PYNM=../../node_modules/pyodide
 CPYLIB=ignored-area/third-party/cpython/cpython-3.14.2/Lib
 
 # --- Pre-flight: every input must exist ---

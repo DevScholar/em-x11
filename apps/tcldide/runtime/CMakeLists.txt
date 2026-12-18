@@ -211,8 +211,10 @@ target_link_options(tcldide-runtime-tk PRIVATE
     "SHELL:-s ALLOW_TABLE_GROWTH=1"
     "SHELL:-s FORCE_FILESYSTEM=1"
     "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','UTF8ToString','FS','stringToUTF8','lengthBytesUTF8','addFunction']"
-    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_result','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_tcldide_pump_ticks','_tcldide_pump_refusals','_tcldide_pump_events','_tcldide_pump_max_batch','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
-    "SHELL:-s JSPI_EXPORTS='tick,main,__main_argc_argv,tcldide_eval'"
+    # The loop ownership counters are exported so a probe can read the
+    # wait core frame stack from JS instead of inferring it from timing.
+    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_tick','_tcldide_eval','_tcldide_eval_queue','_tcldide_pending_run','_tcldide_pending_state','_tcldide_pending_rc','_tcldide_pending_result','_tcldide_result','_tcldide_refusal','_tcldide_get_var','_tcldide_set_var','_tcldide_push_key_text','_tcldide_pump_ticks','_tcldide_pump_refusals','_tcldide_pump_events','_tcldide_pump_max_batch','_em_x11_loop_depth','_em_x11_loop_is_evaluating','_em_x11_push_button_event','_em_x11_push_motion_event','_em_x11_push_key_event','_em_x11_push_key_event_kc','_em_x11_install_keysym','_em_x11_push_expose_event','_em_x11_push_map_request','_em_x11_push_reparent_notify','_em_x11_xim_preedit_start','_em_x11_xim_preedit_draw','_em_x11_xim_preedit_done','_malloc','_free']"
+    "SHELL:-s JSPI_EXPORTS='tick,main,__main_argc_argv,tcldide_eval,tcldide_eval_queue,tcldide_pending_run'"
     "SHELL:-Wl,--error-limit=0"
     "SHELL:--profiling-funcs"
     "SHELL:--preload-file ${TCL_LIBRARY_DIR}@/tcl"

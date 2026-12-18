@@ -376,6 +376,91 @@ export async function runSuite(module, options) {
     }
   }
 
+  /* Evaluation owner lock. A Tk application entry keeps Tcl_Eval on the
+   * wasm stack for the whole evaluation, including a tk_messageBox it
+   * suspends inside, so a second evaluation has to be refused instead of
+   * running on top of the interpreter. The dialog the evaluation waits
+   * on still gets its events: the lock gates a second evaluation and the
+   * outer pump, not the nested loop of the frame that already owns it. */
+  {
+    step('eval owner lock');
+    const entered = await call(module, 'probe_eval_enter');
+    const depth = await call(module, 'probe_depth');
+    const evaluating = await call(module, 'probe_evaluating');
+    const secondEval = await call(module, 'probe_eval_enter');
+    const depthAfterSecond = await call(module, 'probe_depth');
+    const outer = await call(module, 'probe_enter_outer');
+
+    record(
+      'eval frame owns the loop',
+      entered === 1 && depth === 1 && evaluating === 1,
+      `entered=${entered} depth=${depth} evaluating=${evaluating}`,
+    );
+    record(
+      'second eval is refused while one runs',
+      secondEval === 0 && depthAfterSecond === 1,
+      `enter_eval=${secondEval} depth=${depthAfterSecond}`,
+    );
+    record(
+      'outer pump refused while an eval owns the loop',
+      outer === 0,
+      `enter_outer=${outer}`,
+    );
+
+    const windowId = Number(await call(module, 'probe_dialog_open'));
+    if (expectSync) {
+      const pending = call(module, 'probe_wait_window_budgeted', [
+        windowId,
+        600,
+        4,
+      ]);
+      await sleep(25);
+      const duringDepth = await call(module, 'probe_depth');
+      const duringEval = await call(module, 'probe_evaluating');
+      const duringSecond = await call(module, 'probe_eval_enter');
+      closeDialog();
+      const status = await pending;
+      const afterDepth = await call(module, 'probe_depth');
+      record(
+        'dialog inside an eval stacks on the eval frame',
+        status === STATUS.READY &&
+          duringDepth === 2 &&
+          duringEval === 1 &&
+          afterDepth === 1,
+        `status=${label(status)} depth=${duringDepth} evaluating=${duringEval} after=${afterDepth}`,
+      );
+      record(
+        'eval request refused while the dialog is suspended',
+        duringSecond === 0,
+        `enter_eval=${duringSecond}`,
+      );
+    } else {
+      const status = await call(module, 'probe_wait_window_budgeted', [
+        windowId,
+        400,
+        4,
+      ]);
+      const duringDepth = await call(module, 'probe_depth');
+      closeDialog();
+      record(
+        'blocking call inside an eval reports SUSPEND',
+        status === STATUS.SUSPEND && duringDepth === 1,
+        `status=${label(status)} depth=${duringDepth}`,
+      );
+    }
+
+    await call(module, 'probe_eval_leave');
+    const endDepth = await call(module, 'probe_depth');
+    const endEval = await call(module, 'probe_evaluating');
+    const outerAfter = await call(module, 'probe_enter_outer');
+    if (outerAfter === 1) await call(module, 'probe_leave');
+    record(
+      'eval lock releases for the outer pump',
+      endDepth === 0 && endEval === 0 && outerAfter === 1,
+      `depth=${endDepth} evaluating=${endEval} enter_outer=${outerAfter}`,
+    );
+  }
+
   return results;
 }
 

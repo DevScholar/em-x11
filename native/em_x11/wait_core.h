@@ -26,6 +26,15 @@
  * never sees its ButtonPress. em_x11_loop_is_blocking() is the gate the
  * outer pump consults, and em_x11_loop_enter(EM_X11_LOOP_OUTER) refuses
  * to run while a blocking frame is on the stack.
+ *
+ * Evaluations take the same lock. An application entry that runs Tcl
+ * (tcldide_eval) holds EM_X11_LOOP_EVAL for the whole call, including
+ * any dialog it suspends inside. A second entry is refused while that
+ * frame is on the stack, because Tcl_Eval is not re-entrant: running it
+ * again on top of a suspended interpreter corrupts it instead of
+ * reporting anything. The refusal is the deterministic answer, and it is
+ * the same lock the outer pump obeys, so an evaluation and a dialog
+ * cannot both claim the event stream.
  */
 
 #ifndef EM_X11_WAIT_CORE_H
@@ -39,7 +48,8 @@ typedef enum {
   EM_X11_LOOP_NONE = 0,
   EM_X11_LOOP_OUTER,   /* application main loop                       */
   EM_X11_LOOP_NESTED,  /* tkwait, vwait, modal dialog                 */
-  EM_X11_LOOP_BLOCKING /* inside poll/select/XNextEvent and friends   */
+  EM_X11_LOOP_BLOCKING, /* inside poll/select/XNextEvent and friends  */
+  EM_X11_LOOP_EVAL     /* an evaluation that owns the interpreter     */
 } EmX11LoopKind;
 
 /* Returns non-zero when the wait can end. Must not consume the event it
@@ -87,6 +97,11 @@ unsigned int em_x11_loop_depth(void);
 /* True while any frame is EM_X11_LOOP_BLOCKING. The outer pump checks
  * this before dispatching so a nested loop keeps its events. */
 bool em_x11_loop_is_blocking(void);
+
+/* True while any frame is EM_X11_LOOP_EVAL. An evaluation holds the
+ * interpreter until it returns, so a second one is refused rather than
+ * run on top of a suspended Tcl_Eval. */
+bool em_x11_loop_is_evaluating(void);
 
 /* True when em_x11_wait() can suspend the wasm stack by itself. Exposed
  * to JS as em_x11_wait_backend_is_sync so waitForEvents() can pick the

@@ -43,11 +43,25 @@ bool em_x11_loop_enter(EmX11LoopKind kind) {
     return false;
   if (g_loop_depth >= EM_X11_LOOP_MAX_DEPTH)
     return false;
-  /* An outer pump may not run while a nested or blocking frame owns the
-   * loop. This is the event-stealing path that leaves tkwait and
-   * tk_messageBox waiting forever, so it is refused rather than logged. */
-  if (kind == EM_X11_LOOP_OUTER && em_x11_loop_is_blocking())
-    return false;
+  /* Both gates below refuse instead of logging. Every refused entry is
+   * a caller that would otherwise dispatch events another frame is
+   * waiting for. */
+  if (kind == EM_X11_LOOP_OUTER) {
+    /* An outer pump may not run while a nested or blocking frame owns the
+     * loop. This is the event-stealing path that leaves tkwait and
+     * tk_messageBox waiting forever. It also may not run under an
+     * evaluation, which owns the interpreter until it returns. */
+    if (em_x11_loop_is_blocking() || em_x11_loop_is_evaluating())
+      return false;
+  } else if (kind == EM_X11_LOOP_EVAL) {
+    /* One evaluation at a time. A second entry arrives while Tk is
+     * suspended inside a dialog, with Tcl_Eval still on the wasm stack,
+     * and Tcl does not support re-entering it from another stack. A
+     * blocking frame without an evaluation frame is the host awaiting a
+     * dialog from its own stack, which owns the loop just the same. */
+    if (em_x11_loop_is_evaluating() || em_x11_loop_is_blocking())
+      return false;
+  }
   g_loop_stack[g_loop_depth++] = kind;
   return true;
 }
@@ -69,6 +83,14 @@ unsigned int em_x11_loop_depth(void) { return g_loop_depth; }
 bool em_x11_loop_is_blocking(void) {
   for (unsigned int i = 0; i < g_loop_depth; i++) {
     if (g_loop_stack[i] == EM_X11_LOOP_BLOCKING)
+      return true;
+  }
+  return false;
+}
+
+bool em_x11_loop_is_evaluating(void) {
+  for (unsigned int i = 0; i < g_loop_depth; i++) {
+    if (g_loop_stack[i] == EM_X11_LOOP_EVAL)
       return true;
   }
   return false;
