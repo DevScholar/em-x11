@@ -25,13 +25,21 @@
  * remain visible. This is what makes xeyes' shape-outside reveal
  * whatever's underneath (frame bg, lower siblings, root).
  *
- * Scheduling: `markDirty()` requests a re-compose at the next rAF.
- * Multiple markDirty calls coalesce.
+ * Scheduling: `markDirty()` requests a re-compose at the next frame.
+ * Multiple markDirty calls coalesce. The frame comes from
+ * src/runtime/scheduler.ts, which uses rAF where the platform exposes
+ * it and a timer otherwise; workers outside recent Chromium have no
+ * requestAnimationFrame.
  */
 
 import type { RendererState, ManagedWindow } from './types.js';
 import { absOrigin } from './window-tree.js';
 import { pixelToCssColor, type RootCanvasContext } from '../../runtime/canvas.js';
+import {
+  cancelFrame,
+  requestFrame,
+  type FrameHandle,
+} from '../../runtime/scheduler.js';
 import {
   EMPTY_REGION,
   intersect as regionIntersect,
@@ -42,29 +50,29 @@ import {
 
 /** Mutable scheduling state hung off the renderer. */
 export interface CompositorState {
-  rafHandle: number | null;
+  frameHandle: FrameHandle | null;
   composing: boolean;
 }
 
 export function createCompositorState(): CompositorState {
-  return { rafHandle: null, composing: false };
+  return { frameHandle: null, composing: false };
 }
 
-/** Request a fresh compose at next rAF. Idempotent within a frame. */
+/** Request a fresh compose at next frame. Idempotent within a frame. */
 export function markDirty(r: RendererState, cs: CompositorState): void {
   if (cs.composing) return;
-  if (cs.rafHandle !== null) return;
-  cs.rafHandle = requestAnimationFrame(() => {
-    cs.rafHandle = null;
+  if (cs.frameHandle !== null) return;
+  cs.frameHandle = requestFrame(() => {
+    cs.frameHandle = null;
     composeNow(r, cs);
   });
 }
 
-/** Synchronous compose. Cancels any pending rAF. */
+/** Synchronous compose. Cancels any pending frame. */
 export function composeNow(r: RendererState, cs: CompositorState): void {
-  if (cs.rafHandle !== null) {
-    cancelAnimationFrame(cs.rafHandle);
-    cs.rafHandle = null;
+  if (cs.frameHandle !== null) {
+    cancelFrame(cs.frameHandle);
+    cs.frameHandle = null;
   }
   cs.composing = true;
   try {

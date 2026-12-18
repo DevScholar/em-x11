@@ -39,6 +39,9 @@ set(EM_X11_RUNTIME_HOOKS
     _em_x11_push_map_request
     _em_x11_push_reparent_notify
     _em_x11_push_configure_notify
+    _em_x11_pump_step
+    _em_x11_wait_backend_is_sync
+    _em_x11_wait_for_window_gone
     CACHE INTERNAL "Functions the host JS event router calls into via ccall"
 )
 
@@ -48,14 +51,20 @@ set(EM_X11_RUNTIME_HOOKS
 #                     [EXTRA_FUNCTIONS <sym> ...]
 #                     [EXTRA_RUNTIME_METHODS <name> ...]
 #                     [PRELOAD_FILES <src@target> ...]
+#                     [JSPI_EXPORTS <fn> ...]
 #                     [OUTPUT_DIR <dir>])
+#
+# JSPI_EXPORTS names the exports Emscripten must wrap with
+# WebAssembly.promising, so a JS caller can await a wasm call that
+# suspends. em_x11_wait_for_window_gone is always included; demos with
+# their own suspending entry points add theirs here.
 #
 # Wires a demo executable for the em-x11 runtime: include path, port-based
 # linking, Emscripten flags, and output location.
 function(em_x11_finalize_demo target)
     set(options "")
     set(one_value EXPORT_NAME OUTPUT_DIR)
-    set(multi_value LIBS EXTRA_FUNCTIONS EXTRA_RUNTIME_METHODS PRELOAD_FILES)
+    set(multi_value LIBS EXTRA_FUNCTIONS EXTRA_RUNTIME_METHODS PRELOAD_FILES JSPI_EXPORTS)
     cmake_parse_arguments(EM_X11_FD "${options}" "${one_value}" "${multi_value}" ${ARGN})
 
     if(NOT EM_X11_FD_EXPORT_NAME)
@@ -141,11 +150,15 @@ function(em_x11_finalize_demo target)
     endforeach()
     list(JOIN _functions_quoted "," _functions_csv)
 
+    set(_jspi_exports em_x11_wait_for_window_gone ${EM_X11_FD_JSPI_EXPORTS})
+    list(JOIN _jspi_exports "," _jspi_csv)
+
     target_link_options(${target} PRIVATE
         "SHELL:-s MODULARIZE=1"
         "SHELL:-s EXPORT_ES6=1"
         "SHELL:-s EXPORT_NAME=${EM_X11_FD_EXPORT_NAME}"
         "SHELL:-s JSPI=1"
+        "SHELL:-s JSPI_EXPORTS='${_jspi_csv}'"
         "SHELL:-s ENVIRONMENT=web,worker"
         "SHELL:-s ALLOW_MEMORY_GROWTH=1"
         "SHELL:-s EXPORTED_RUNTIME_METHODS=[${_methods_csv}]"

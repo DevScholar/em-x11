@@ -271,11 +271,42 @@ display.width: number
 display.height: number
 display.rootWindowId: number
 display.waitForSubstructureRedirect(winId, timeoutMs?): Promise<number>
+display.waitForEvents(timeoutMs?, connId?): Promise<boolean>
+display.waitForDialog(windowId, timeoutMs?, connId?): Promise<boolean>
 ```
 
 `waitForSubstructureRedirect` is used by multi-client harnesses
 (twm-session) to wait for the WM to arm `SubstructureRedirectMask`
 before spawning managed clients.
+
+`waitForEvents` resolves once the client has a queued X event, and is
+the async half of the event loop. It exists for builds without JSPI,
+where a blocking Xlib call cannot suspend the wasm stack. Such a build
+drives its own loop from JS:
+
+```js
+while (running) {
+  await x11.display.waitForEvents();
+  dispatchOneEvent(); // the app's own pop + handle step
+}
+```
+
+A modal Tk dialog that runs `tkwait` uses the same shape: await here
+until the dialog window is gone and let the dispatch step handle its
+ButtonPress. In a JSPI build the C side blocks by itself, so this call
+only observes the queue and returns as soon as an event is there.
+`timeoutMs` of 0 or less means no deadline; the promise resolves to
+false on timeout.
+
+`waitForDialog(windowId)` resolves when that window is destroyed, which
+is the moment `tk_messageBox` returns: Tk destroys its dialog window
+when the box closes. Under JSPI it awaits `em_x11_wait_for_window_gone`,
+a wasm call Emscripten wraps with `WebAssembly.promising`, so it
+suspends on its own stack while the client's main loop keeps running
+underneath. Builds without JSPI poll the same entry with a zero timeout
+and yield between polls. The entry is added to `JSPI_EXPORTS` by
+`em_x11_finalize_demo`; consumers that link the archive themselves have
+to list it.
 
 ### `display.inject` — public input injection
 

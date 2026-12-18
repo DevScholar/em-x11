@@ -34,6 +34,7 @@ set(EM_X11_PUBLIC_HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 #
 # Files in em_x11/ have no direct xorg counterpart.
 set(EM_X11_LIBC_OVERRIDE_SOURCES
+    em_x11/wait_core.c
     em_x11/poll.c
     em_x11/signal.c
     em_x11/fork.c
@@ -41,6 +42,7 @@ set(EM_X11_LIBC_OVERRIDE_SOURCES
 )
 set(EM_X11_X11_SOURCES
     em_x11/display_init.c
+    em_x11/dialog_wait.c
     em_x11/draw_utils.c
     dix/window.c
     dix/gc.c

@@ -6,10 +6,12 @@
  */
 
 #include "em_x11_internal.h"
+#include "wait_core.h"
 
 #include <emscripten.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 /* Signal delivery at cooperative yield points (signal.c). */
@@ -239,6 +241,12 @@ bool em_x11_event_queue_peek_typed(Display* dpy,
 
 int XPending(Display* display) { return (int)em_x11_event_queue_size(display); }
 
+/* Non-consuming probe shared by the blocking entry points. */
+static int display_has_event(void* context) {
+  Display* display = context;
+  return em_x11_event_queue_size(display) > 0;
+}
+
 int XEventsQueued(Display* display, int mode) {
   /* In a real X connection, QueuedAfterReading reads bytes from the socket
    * into the local queue. Our events arrive via em_x11_event_queue_push
@@ -254,17 +262,21 @@ int XEventsQueued(Display* display, int mode) {
 
 int XNextEvent(Display* display, XEvent* event_return) {
   /* Real XNextEvent calls _XReadEvents(dpy) when the queue is empty,
-   * blocking on the socket. In the browser, emscripten_sleep suspends
-   * the wasm call via JSPI, letting the host push events. The host-
-   * driven pump path (TCL_DONT_WAIT) pre-checks XPending() so it never
-   * reaches the block. A 1 ms poll interval keeps latency negligible
-   * while avoiding a tight spin.
+   * blocking on the socket. Here the wait core suspends via JSPI and
+   * lets the host push events, so the call still returns only once an
+   * event is queued.
    *
-   * After each yield we deliver any pending signals so SIGALRM /
-   * SIGCHLD handlers fire even when the caller is stuck in XNextEvent. */
-  while (em_x11_event_queue_size(display) == 0) {
-    emscripten_sleep(1);
-    em_x11_deliver_pending_signals();
+   * A build without JSPI cannot block: the wait reports SUSPEND, the
+   * event is zeroed, and the caller is expected to drive the loop from
+   * JS through emX11.display.waitForEvents(). Returning a stale event
+   * would be worse than returning none. */
+  if (em_x11_event_queue_size(display) == 0) {
+    EmX11WaitSpec spec = {display_has_event, display, -1,
+                          em_x11_deliver_pending_signals};
+    if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
+      memset(event_return, 0, sizeof(*event_return));
+      return 0;
+    }
   }
   em_x11_event_queue_pop(display, event_return);
   /* Drain wakeup bytes so the next Select() blocks cleanly. */
@@ -313,27 +325,51 @@ Bool XCheckIfEvent(Display* dpy,
   return False;
 }
 
+typedef struct {
+  Display* dpy;
+  Bool (*predicate)(Display*, XEvent*, XPointer);
+  XPointer arg;
+} IfEventWaitContext;
+
+/* Scans without removing, so the XCheckIfEvent call after a READY result
+ * still finds the event. */
+static int if_event_probe(void* context) {
+  IfEventWaitContext* wait = context;
+  unsigned int i = wait->dpy->event_head;
+  while (i != wait->dpy->event_tail) {
+    if (wait->predicate(wait->dpy, &wait->dpy->event_queue[i], wait->arg))
+      return 1;
+    i = (i + 1) % EM_X11_EVENT_QUEUE_CAPACITY;
+  }
+  return 0;
+}
+
 int XIfEvent(Display* dpy,
              XEvent* event_return,
              Bool (*predicate)(Display*, XEvent*, XPointer),
              XPointer arg) {
   /* Real XIfEvent blocks in _XReadEvents when no matching event is
-   * queued. emscripten_sleep(1) suspends the wasm call via JSPI,
-   * letting the host push events. 1 ms poll keeps the blocking path
-   * responsive without busy-waiting. */
-  while (!XCheckIfEvent(dpy, event_return, predicate, arg)) {
-    emscripten_sleep(1);
-    em_x11_deliver_pending_signals();
-  }
+   * queued. The wait core suspends via JSPI and re-probes on every
+   * wakeup. */
+  IfEventWaitContext wait = {dpy, predicate, arg};
+  EmX11WaitSpec spec = {if_event_probe, &wait, -1,
+                        em_x11_deliver_pending_signals};
+  if (em_x11_wait(&spec) != EM_X11_WAIT_READY)
+    return 0;
+  XCheckIfEvent(dpy, event_return, predicate, arg);
   return 0;
 }
 
 int XPeekEvent(Display* dpy, XEvent* event_return) {
   /* Real XPeekEvent calls _XReadEvents(dpy) when the queue is empty
-   * and blocks. Same JSPI-based poll as XNextEvent. */
-  while (dpy->event_head == dpy->event_tail) {
-    emscripten_sleep(1);
-    em_x11_deliver_pending_signals();
+   * and blocks. Same wait as XNextEvent, but the event stays queued. */
+  if (!display_has_event(dpy)) {
+    EmX11WaitSpec spec = {display_has_event, dpy, -1,
+                          em_x11_deliver_pending_signals};
+    if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
+      memset(event_return, 0, sizeof(*event_return));
+      return 0;
+    }
   }
   *event_return = dpy->event_queue[dpy->event_head];
   return 0;
@@ -370,11 +406,33 @@ Bool XCheckTypedWindowEvent(Display* dpy,
   return em_x11_event_queue_peek_typed(dpy, w, event_type, ev) ? True : False;
 }
 
-int XMaskEvent(Display* dpy, long event_mask, XEvent* ev) {
-  while (!em_x11_event_queue_peek_match(dpy, event_mask, ev)) {
-    emscripten_sleep(1);
-    em_x11_deliver_pending_signals();
+typedef struct {
+  Display* dpy;
+  long event_mask;
+} MaskEventWaitContext;
+
+/* Scans without removing; XMaskEvent consumes the event after READY. */
+static int mask_event_probe(void* context) {
+  MaskEventWaitContext* wait = context;
+  unsigned int cap = EM_X11_EVENT_QUEUE_CAPACITY;
+  unsigned int count = em_x11_event_queue_size(wait->dpy);
+  for (unsigned int i = 0; i < count; i++) {
+    unsigned int idx = (wait->dpy->event_head + i) % cap;
+    if (event_type_to_mask(wait->dpy->event_queue[idx].type) & wait->event_mask)
+      return 1;
   }
+  return 0;
+}
+
+int XMaskEvent(Display* dpy, long event_mask, XEvent* ev) {
+  MaskEventWaitContext wait = {dpy, event_mask};
+  EmX11WaitSpec spec = {mask_event_probe, &wait, -1,
+                        em_x11_deliver_pending_signals};
+  if (em_x11_wait(&spec) != EM_X11_WAIT_READY) {
+    memset(ev, 0, sizeof(*ev));
+    return 0;
+  }
+  em_x11_event_queue_peek_match(dpy, event_mask, ev);
   EM_ASM(
     {
       var d = Module['emX11Debug'];
@@ -389,4 +447,20 @@ int XMaskEvent(Display* dpy, long event_mask, XEvent* ev) {
     ev->type,
     ev->xany.window);
   return 0;
+}
+
+/* ---- JS-facing wait helper ---------------------------------------------
+ *
+ * em_x11_pump_step is the polling half of the wait, for builds without
+ * JSPI where nothing in C can suspend. It delivers pending signals and
+ * reports the queue depth without blocking, so an async host loop can
+ * call it, await a task, and call it again until an event shows up.
+ * Under JSPI the C side blocks by itself and this is only an observer.
+ *
+ * See emX11.display.waitForEvents() in src/api/display.ts. */
+
+EMSCRIPTEN_KEEPALIVE
+int em_x11_pump_step(Display* display) {
+  em_x11_deliver_pending_signals();
+  return (int)em_x11_event_queue_size(display);
 }

@@ -37,24 +37,20 @@
  *
  * == Blocking architecture ==
  *
- * The blocking path polls fds at adaptive intervals via emscripten_sleep():
+ * The blocking path is a single call into wait_core.c, which owns the
+ * interval policy, the loop-ownership stack, and the JSPI suspension.
+ * Each suspension yields to the browser event loop, DOM/X11 events
+ * arrive, the ring buffer fills, the self-pipe receives wakeup bytes.
+ * When the sleep expires the stack rewinds, all fds are re-probed, and
+ * poll() returns as soon as any is ready.
  *
- *     remaining > 50ms  → sleep 10ms   (100 Hz — imperceptible to humans)
- *     remaining >  5ms  → sleep  2ms   (500 Hz)
- *     remaining >  0ms  → sleep  1ms   (1000 Hz — tight polling)
- *     infinite           → sleep  5ms   (200 Hz — responsive enough)
+ * Signal handlers fire at cooperative points through the wait core's
+ * after_yield hook, so SIGALRM / SIGCHLD / SIGINT are delivered while
+ * the caller is blocked here.
  *
- * Each sleep unwinds the wasm stack via JSPI and yields to the browser
- * event loop.  DOM/X11 events arrive, the ring buffer fills, the self-
- * pipe receives wakeup bytes.  When the sleep expires, stack rewinds,
- * we re-probe all fds, and return immediately if any are ready.
- *
- * After each emscripten_sleep return we call em_x11_deliver_pending_signals()
- * so SIGALRM / SIGCHLD / SIGINT handlers fire at cooperative yield points.
- *
- * g_in_blocking_poll gates the rAF tick (tick() in tcldide-runtime.c)
- * so inner event loops (tkwait/vwait) don't have their events stolen
- * by the outer pump.
+ * A build without JSPI cannot suspend from C. poll() then reports the
+ * missing backend once and returns -1/EINTR so the caller retries from
+ * JS instead of spinning in wasm. See wait_core.h.
  *
  * This follows the same strong-symbol pattern as process.c (execvp).
  *
@@ -64,6 +60,7 @@
  */
 
 #include "em_x11_internal.h"
+#include "wait_core.h"
 
 #include <emscripten.h>
 #include <errno.h>
@@ -315,43 +312,47 @@ static int poll_check(struct pollfd* fds, nfds_t nfds) {
 
 /* ---- blocking-poll gate -----------------------------------------------
  *
- * While poll() is blocked in emscripten_sleep, the rAF tick (tick() in
- * tcldide-runtime.c) must NOT process Tcl events — otherwise it steals
- * events that the inner event loop (tkwait/vwait) is waiting for.
- * tick() checks this flag and returns immediately when set.
- *
- * volatile suffices for JSPI's single-threaded wasm; there is no
- * concurrent C thread to race with.  If multi-threaded wasm ever lands
- * here, upgrade to _Atomic. */
-
-static volatile int g_in_blocking_poll = 0;
+ * While poll() (or any other Xlib wait) is blocked, the rAF tick in the
+ * Tk host must NOT process Tcl events, otherwise it steals the events
+ * the inner loop (tkwait/vwait) is waiting for. The wait core keeps a
+ * loop frame for the whole wait, so this query stays true across every
+ * suspension rather than only inside the sleep call. */
 
 EMSCRIPTEN_KEEPALIVE
-int em_x11_is_blocking_in_poll(void) { return g_in_blocking_poll; }
+int em_x11_is_blocking_in_poll(void) {
+  return em_x11_loop_is_blocking() ? 1 : 0;
+}
 
 /* ---- yield-via-Python callback -------------------------------------------
  *
  * When the side module imports emscripten_sleep via wasmImports and
  * returns a Promise, JSPI suspends correctly (verified June 2026).
  *
- * The g_poll_yield_fn callback is an alternative for callers that
- * need to suspend via the main module's asyncio.sleep() instead.
- * Both paths are JSPI-capable; the callback exists for flexibility.
- *
- * When the callback is not set (standalone tcldide or main-module build),
- * the blocking path falls back to emscripten_sleep() which works natively
- * in JSPI builds. */
-
-static void (*g_poll_yield_fn)(int ms) = NULL;
+ * A host that would rather suspend through its own asyncio loop installs
+ * a replacement here. Both paths are JSPI-capable; the callback exists
+ * for the Pyodide and tcldide embedders. */
 
 EMSCRIPTEN_KEEPALIVE
-void em_x11_poll_set_yield_fn(void (*fn)(int)) { g_poll_yield_fn = fn; }
+void em_x11_poll_set_yield_fn(void (*fn)(int)) { em_x11_wait_set_yield(fn); }
 
 /* ---- poll() -----------------------------------------------------------
  *
  * timeout == 0      → non-blocking: one poll_check, return immediately.
- * timeout >  0      → deadline in ms; poll at adaptive intervals.
- * timeout <  0 (-1) → infinite;  poll at 5 ms intervals. */
+ * timeout >  0      → deadline in ms; wait core suspends until ready.
+ * timeout <  0 (-1) → infinite. */
+
+typedef struct {
+  struct pollfd* fds;
+  nfds_t nfds;
+} PollWaitContext;
+
+/* Non-consuming readiness probe. poll_check rewrites revents on every
+ * call, which is safe: the caller reads the final revents from the
+ * last poll_check issued after the wait reports ready. */
+static int poll_wait_probe(void* context) {
+  PollWaitContext* wait = context;
+  return poll_check(wait->fds, wait->nfds) > 0;
+}
 
 int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
   /* Validate inputs (mirrors Linux checks). */
@@ -369,52 +370,22 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
   if (ready > 0 || timeout == 0)
     return ready;
 
-  /* Blocking path.
-   *
-   * Interval adapts to the deadline to balance latency and wasm↔JS
-   * boundary-crossing overhead.  Prefers g_poll_yield_fn if set,
-   * otherwise falls back to emscripten_sleep() — both paths suspend
-   * correctly via JSPI when the import returns a Promise. */
+  PollWaitContext wait = {fds, nfds};
+  EmX11WaitSpec spec = {poll_wait_probe, &wait, timeout,
+                        em_x11_deliver_pending_signals};
+  EmX11WaitStatus status = em_x11_wait(&spec);
 
-  int infinite = (timeout < 0);
-  double deadline = infinite ? 0 : emscripten_get_now() + (double)timeout;
+  if (status == EM_X11_WAIT_READY)
+    return poll_check(fds, nfds);
+  if (status == EM_X11_WAIT_TIMEOUT)
+    return 0;
 
-  for (;;) {
-    unsigned int sleep_ms;
-
-    if (infinite) {
-      sleep_ms = 5;
-    } else {
-      double remaining = deadline - emscripten_get_now();
-      if (remaining <= 0)
-        return 0;
-      if (remaining > 50.0)
-        sleep_ms = 10;
-      else if (remaining > 5.0)
-        sleep_ms = 2;
-      else
-        sleep_ms = 1;
-    }
-
-    g_in_blocking_poll = 1;
-    if (g_poll_yield_fn) {
-      g_poll_yield_fn((int)sleep_ms);
-    } else {
-      emscripten_sleep(sleep_ms);
-    }
-    g_in_blocking_poll = 0;
-
-    /* Deliver any pending signals before re-checking fds.
-     * The JS host may have set SIGCHLD (child exit), SIGALRM
-     * (timer expiry), or SIGINT (Ctrl+C) during the yield. */
-    em_x11_deliver_pending_signals();
-
-    ready = poll_check(fds, nfds);
-    if (ready > 0)
-      return ready;
-    if (!infinite && emscripten_get_now() >= deadline)
-      return 0;
-  }
+  /* EM_X11_WAIT_SUSPEND: this build has no synchronous backend, so the
+   * caller has to retry from the JS event loop. EM_X11_WAIT_REFUSED:
+   * the loop stack is full, which means a wait is recursing without
+   * returning. Both surface as EINTR, the retryable poll error. */
+  errno = EINTR;
+  return -1;
 }
 
 /* ---- ppoll() ----------------------------------------------------------

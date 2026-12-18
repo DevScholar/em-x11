@@ -40,13 +40,14 @@ handling, pushback buffer, or signal delivery. tcldide-runtime-tk and
 pyodide-tk get the full version via libX11.a / libX11.so.
 
 Emscripten's `poll`/`select` lower to `__syscall_poll`, which only does a
-non-blocking fd-readiness check. The em-x11 versions use JSPI
-`emscripten_sleep()` to yield to the browser event loop, providing real
-blocking semantics.
+non-blocking fd-readiness check. The em-x11 versions hand the blocking
+case to the wait core ([wait_core.c](../native/em_x11/wait_core.c)),
+which suspends the wasm stack with JSPI, providing real blocking
+semantics.
 
 | Function | Strategy | Consumers | Notes |
 |---|---|---|---|
-| `poll` | strong | all | Adaptive polling intervals (1/2/5/10 ms), supports infinite timeout |
+| `poll` | strong | all | Non-blocking probe, then the wait core |
 | `ppoll` | strong | all | Same + `struct timespec` timeout + `sigmask` parameter compat |
 | `select` | strong | all | Converts fd_sets → pollfds, delegates to `poll()`, converts back |
 | `pselect` | strong | all | Same + `struct timespec` timeout + `sigmask` parameter compat |
@@ -57,14 +58,60 @@ which only `em_x11_finalize_demo` injects. Even then, it only triggers for
 non-Display fds — Display fds go through the non-destructive ring-buffer
 path. In the tcldide and pyodide-tk paths, `__wrap_read` is dead code.
 
-**Blocking-poll gate**: `g_in_blocking_poll` prevents the outer rAF tick from
-stealing events that an inner event loop (tkwait/vwait) is waiting for.
-Used by tcldide-runtime-tk's `tick()` via `em_x11_is_blocking_in_poll()`.
+**Loop ownership**: the wait core keeps a frame stack. A blocking call
+holds `EM_X11_LOOP_BLOCKING` for the whole wait, not just for each
+suspension, so `em_x11_loop_is_blocking()` stays true across every
+wakeup. `em_x11_is_blocking_in_poll()` reports the same state to the Tk
+host, which uses it to keep its outer pump out of a nested loop.
+`em_x11_loop_enter(EM_X11_LOOP_OUTER)` is refused while a blocking frame
+is on the stack, which is the tkwait and tk_messageBox case.
 
 **Display fd registry**: `em_x11_poll_register_display_fd()` maps self-pipe
 read ends to `Display*`. poll checks the ring buffer directly
 (`event_head != event_tail`) rather than reading the pipe, preserving the
 Linux poll() pure-observer contract.
+
+---
+
+## Wait core ([wait_core.c](../native/em_x11/wait_core.c)) — internal
+
+**Necessity**: core-essential. Every blocking entry point in the library
+(`poll`, `select`, `XNextEvent`, `XIfEvent`, `XPeekEvent`, `XMaskEvent`)
+waits through `em_x11_wait()`. Before this, each of those had its own
+`emscripten_sleep` loop, which meant four copies of the interval policy
+and four chances to drift apart.
+
+The callers pass a probe that answers "is the thing I wait for ready"
+without consuming it. The core owns the clock, the adaptive interval
+(10 / 2 / 1 ms, 5 ms when there is no deadline), and the loop frame.
+
+Two backends, selected at compile time; one function never mixes them:
+
+| Backend | Selected by | `em_x11_wait` behaviour |
+|---|---|---|
+| JSPI | `EM_X11_HAVE_JSPI=1`, the default under Emscripten | suspends with `emscripten_sleep` until the probe reports ready or the deadline passes; callers stay synchronous |
+| polling | `-DEM_X11_HAVE_JSPI=0` | probes once and returns `EM_X11_WAIT_SUSPEND`; the host drives the loop from JS with `waitForEvents()` |
+
+A blocking call in the polling build cannot be served at all. It reports
+once with the fix and surfaces `EINTR` from `poll`, rather than spinning
+in wasm and pinning the worker.
+
+| Symbol | Role |
+|---|---|
+| `em_x11_loop_enter` / `em_x11_loop_leave` | push and pop a loop frame |
+| `em_x11_loop_is_blocking` | any blocking frame on the stack |
+| `em_x11_wait` | the wait itself |
+| `em_x11_wait_set_yield` | replace `emscripten_sleep` with a host suspension point; used by pyodide-tk and tcldide |
+| `em_x11_pump_step` | JS-facing polling step; delivers signals and reports queue depth |
+| `em_x11_wait_for_window_gone` | JS-facing dialog wait; returns once the window is destroyed (dialog_wait.c) |
+| `em_x11_wait_backend_is_sync` | JS-facing build-mode query |
+
+`em_x11_wait_for_window_gone` is the only entry a JS caller awaits while
+it suspends, so Emscripten has to wrap it with `WebAssembly.promising`.
+`em_x11_finalize_demo` adds it to `JSPI_EXPORTS` along with whatever the
+demo passes in its own `JSPI_EXPORTS` argument. A caller that links the
+archive without that helper must add the name itself; otherwise the call
+runs on an unpromising stack and traps instead of suspending.
 
 ---
 
@@ -237,6 +284,11 @@ em-x11 demos via `em_x11_finalize_demo`), **T** = twm/mwm only,
 
 | Category | Function | Mechanism | File | Necessity |
 |---|---|---|---|---|
+| Wait | `em_x11_wait` | strong (internal) | wait_core.c | E |
+| Wait | `em_x11_loop_*` | strong (internal) | wait_core.c | E |
+| Wait | `em_x11_pump_step` | EMSCRIPTEN_KEEPALIVE | event_queue.c | E (polling build) |
+| Wait | `em_x11_wait_for_window_gone` | EMSCRIPTEN_KEEPALIVE | dialog_wait.c | E (dialog wait) |
+| Wait | `em_x11_wait_backend_is_sync` | EMSCRIPTEN_KEEPALIVE | wait_core.c | E (polling build) |
 | I/O | `poll` | strong | poll.c | E |
 | I/O | `ppoll` | strong | poll.c | E |
 | I/O | `select` | strong | poll.c | E |

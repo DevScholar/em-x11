@@ -330,6 +330,14 @@ Display* em_x11_get_display(void); /* singleton accessor        */
 void em_x11_poll_register_display_fd(int fd, Display* dpy);
 void em_x11_poll_unregister_display_fd(int fd);
 
+/* JS-facing wait helper (event_queue.c). EmX11Host.waitForEvents calls
+ * this through ccall; see wait_core.h for the two backends. */
+int em_x11_pump_step(Display* display);
+
+/* JS-facing dialog wait (dialog_wait.c). Returns 1 once the window has
+ * been destroyed. JS callers await it through emX11.display.waitForDialog. */
+int em_x11_wait_for_window_gone(Window window, int timeout_ms);
+
 /* Signal delivery at cooperative yield points (signal.c).
  * Called after every emscripten_sleep return to fire any pending
  * SIGALRM / SIGCHLD / SIGINT / SIGPIPE / SIGTERM handlers.

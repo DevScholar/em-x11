@@ -171,6 +171,37 @@ export interface EmX11Display {
    *  WM with managed clients must `await` this between spawning the
    *  WM and spawning the first managed client. */
   waitForSubstructureRedirect(winId: number, timeoutMs?: number): Promise<number>;
+  /** Resolves once the client has at least one queued X event.
+   *
+   *  This is the async half of the event loop, for builds without JSPI.
+   *  Such a build cannot suspend inside a blocking Xlib call, so the
+   *  application drives the loop from JS instead:
+   *
+   *      while (running) {
+   *        await emX11.display.waitForEvents();
+   *        // call the app's own dispatch step, which pops the event
+   *      }
+   *
+   *  A modal Tk dialog that runs tkwait needs the same treatment: await
+   *  here until the dialog's window is gone, and let the dispatch step
+   *  handle the dialog's ButtonPress.
+   *
+   *  In a JSPI build the C side blocks by itself and this call only
+   *  observes the queue. `timeoutMs` of 0 or less means no deadline.
+   *  Returns false on timeout, true when an event is waiting. */
+  waitForEvents(timeoutMs?: number, connId?: number): Promise<boolean>;
+  /** Resolves once the window has been destroyed, which is the moment a
+   *  Tk dialog finishes: tk_messageBox returns when it destroys its
+   *  dialog window.
+   *
+   *  In a JSPI build this awaits em_x11_wait_for_window_gone, a wasm
+   *  call that suspends on its own stack while the client's main loop
+   *  keeps running underneath. In a build without JSPI it polls the same
+   *  entry with a zero timeout and yields between polls.
+   *
+   *  `timeoutMs` of 0 or less means no deadline. Returns false on
+   *  timeout, true when the window is gone. */
+  waitForDialog(windowId: number, timeoutMs?: number, connId?: number): Promise<boolean>;
   /** Public input-injection API. Worker-mode hosts (pyodide-tk) relay
    *  raw DOM events from the main thread and call these to drive the
    *  X event pipeline. */

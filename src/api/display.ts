@@ -10,6 +10,7 @@
  */
 
 import type { Host } from '../host/index.js';
+import type { ModuleCcallSurface } from '../host/connection.js';
 import type {
   EmX11Display,
   EmX11Keyboard,
@@ -19,6 +20,14 @@ import type {
   InjectMouseEvent,
   InjectWheelEvent,
 } from './types.js';
+
+/** Yield to the browser. setTimeout is available in a Worker, which is
+ *  where the non-JSPI hosts run, and it does not depend on rAF. A fresh
+ *  Promise per call keeps the continuation on a macrotask instead of a
+ *  microtask checkpoint, so queued input work gets a turn. */
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 1));
+}
 
 class KeyboardNamespace implements EmX11Keyboard {
   readonly lock: EmX11KeyboardLock;
@@ -78,5 +87,78 @@ export class DisplayNamespace implements EmX11Display {
 
   waitForSubstructureRedirect(winId: number, timeoutMs?: number): Promise<number> {
     return this.host.waitForSubstructureRedirect(winId, timeoutMs);
+  }
+
+  /** Poll em_x11_pump_step until an event is queued. See EmX11Display
+   *  for the contract. The first connection with a bound Module is the
+   *  target unless connId names one; single-client hosts have exactly
+   *  one candidate. */
+  async waitForEvents(timeoutMs = 0, connId?: number): Promise<boolean> {
+    const target = this.moduleFor(connId);
+    if (!target) return false;
+    const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : null;
+    for (;;) {
+      const queued = target.ccall('em_x11_pump_step', 'number', [], []);
+      if (Number(queued) > 0) return true;
+      if (deadline !== null && Date.now() >= deadline) return false;
+      await yieldToBrowser();
+    }
+  }
+
+  private moduleFor(connId?: number): ModuleCcallSurface | null {
+    if (connId !== undefined) {
+      return this.host.connection.get(connId)?.module ?? null;
+    }
+    for (const conn of this.host.connection.values()) {
+      if (conn.module) return conn.module;
+    }
+    return null;
+  }
+
+  /** Await a dialog window's destruction. See EmX11Display.
+   *
+   *  A zero-timeout call is used first because it never suspends. Its
+   *  return shape tells us whether the module wrapped the entry with
+   *  WebAssembly.promising: a wrapped export always hands back a
+   *  Promise, an unwrapped one a number. Without that check a blocking
+   *  call in an unwrapped build would trap instead of falling back. */
+  async waitForDialog(
+    windowId: number,
+    timeoutMs = 0,
+    connId?: number,
+  ): Promise<boolean> {
+    const target = this.moduleFor(connId);
+    if (!target) return false;
+
+    const probeOnce = (): unknown =>
+      target.ccall(
+        'em_x11_wait_for_window_gone',
+        'number',
+        ['number', 'number'],
+        [windowId, 0],
+      );
+
+    const probe = probeOnce();
+    const isPromising = typeof (probe as { then?: unknown })?.then === 'function';
+    if (Number(await probe) === 1) return true;
+
+    if (isPromising) {
+      const wait = timeoutMs > 0 ? timeoutMs : -1;
+      const gone = await target.ccall(
+        'em_x11_wait_for_window_gone',
+        'number',
+        ['number', 'number'],
+        [windowId, wait],
+      );
+      return Number(gone) === 1;
+    }
+
+    /* Polling build, or a module that never wrapped the entry. */
+    const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : null;
+    for (;;) {
+      if (Number(await probeOnce()) === 1) return true;
+      if (deadline !== null && Date.now() >= deadline) return false;
+      await yieldToBrowser();
+    }
   }
 }

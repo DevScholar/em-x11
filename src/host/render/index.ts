@@ -209,7 +209,8 @@ export class Renderer implements RendererState {
   /* -- compositor ------------------------------------------------------- */
 
   /** Mark the canvas as needing a re-compose. Coalesced to one
-   *  rAF-driven compose per frame regardless of how many calls land. */
+   *  frame-driven compose regardless of how many calls land. The frame
+   *  source is rAF on the main thread and a timer in a Worker. */
   markDirty(): void {
     compMarkDirty(this, this.compState);
   }
