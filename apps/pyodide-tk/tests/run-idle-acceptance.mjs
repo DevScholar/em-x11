@@ -84,6 +84,7 @@ try {
 
   let lastStage = '';
   let dialogShot = false;
+  let aboutShot = false;
   const screenshots = [];
   const shotTimer = setInterval(async () => {
     try {
@@ -92,6 +93,15 @@ try {
         if (open) {
           dialogShot = true;
           const file = join(artifactDir, 'idle-dialog.png');
+          await page.screenshot({ path: file });
+          screenshots.push(file);
+        }
+      }
+      if (!aboutShot) {
+        const open = await page.evaluate(() => globalThis.__idleAbout === true);
+        if (open) {
+          aboutShot = true;
+          const file = join(artifactDir, 'idle-about.png');
           await page.screenshot({ path: file });
           screenshots.push(file);
         }

@@ -338,8 +338,12 @@ calls `Host.closeDisplay()`, which triggers `ConnectionManager.close()`:
 destroying all owned windows, pushing `DestroyNotify` to cross-connection
 subscribers, and running a final `composeNow()` to clear the canvas.
 
-`Module.onExit` only fires when `noExitRuntime` is `false`, which
-`EmX11Host.init()` ensures via `noExitRuntime = false`.
+`Module.onExit` fires only when the runtime is allowed to exit. A host page
+keeps the runtime alive after `main` returns by default, which is also
+Emscripten's own default and what the link that inlines the host bundle through
+`--pre-js` already does. Set `Module['emX11KeepAlive'] = false`, or the
+Emscripten flag `Module['noExitRuntime'] = false` that `loadWasm` passes, when
+the page should end with `main`.
 
 ### connId tracking
 

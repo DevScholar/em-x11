@@ -197,3 +197,30 @@ window displays after the dialog closes.
 Direct Tcl calls such as `tk_messageBox`, `tk_getOpenFile` or `tk_chooseColor`
 from a Tcl script still keep the old shape, because those commands bypass the
 Python entry points.
+
+## IDLE About box, 2026-12-17
+
+The About box in IDLE ends `help_about.AboutDialog.__init__` with
+`self.wait_window()`. `tkinter` implements that as `tkwait window`, which loops
+inside Tk's C code and blocks in the notifier's `poll()`. A probe at the
+`wait_window` entry showed the call arriving with a Tcl callback below the
+Python stack, because the Help menu entry generates `<<about-idle>>` and the
+binding runs the constructor synchronously. From that stack the poll yield
+callback reaches `run_sync` with the side module JS trampolines still live, and
+Pyodide stops with `SuspendError: trying to suspend JS frames`. The About
+window never reached its first pump tick.
+
+`tkinter.Misc.wait_window` is now replaced. Callbacks registered through
+`tkinter.Misc._register` are wrapped so the runtime knows when a Python frame
+sits below Tcl frames. `wait_window` called on that stack queues
+`_em_x11_wait_window_loop` for the pending runner and returns, and the runner
+starts the loop after the binding has returned, on the top of the Python
+stack. Called anywhere else, the loop runs directly. The loop pumps with
+`dooneevent(DONT_WAIT)`, runs the queued callbacks and yields every 5 ms until
+the window is gone, so the dialog stays modal and the heartbeat keeps
+advancing.
+
+`tests/run-idle-acceptance.mjs` gained an About step. The demo generates
+`<<about-idle>>` on the editor's Text widget, which is the dispatch the Help
+menu performs, and the driver clicks Close. The check fails if the heartbeat
+stops while the box is open, or if the box never closes.

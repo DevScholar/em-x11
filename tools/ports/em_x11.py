@@ -251,6 +251,24 @@ def process_dependencies(settings):
         settings.EXPORTED_RUNTIME_METHODS.append('stringToNewUTF8')
         settings.EXPORTED_RUNTIME_METHODS.append('FS')
         settings.EXPORTED_RUNTIME_METHODS.append('specialHTMLTargets')
+        # bridge functions in bridges.c shadow the library copies, so no live
+        # reference to $EmX11Host remains and emcc drops the symbol together
+        # with its __postset.  Keep it in the link so the host auto init runs.
+        # This is only needed when the page loads the host bundle outside the
+        # factory.  A link that inlines the bundle through --pre-js already
+        # creates the host from the bundle, so the extra reference is redundant
+        # there.  The postset keeps noExitRuntime true unless the page asks for
+        # an exit, which is Emscripten's own default, so set_main_loop demos
+        # keep running after main in either shape.  The tcldide Tk runtime
+        # links the port without the library and installs its own Host through
+        # Module['emX11Host'], so it stays out.
+        js_libraries = [os.path.basename(path)
+                        for path in getattr(settings, 'JS_LIBRARIES', [])]
+        pre_js = [os.path.basename(path)
+                  for path in getattr(settings, 'PRE_JS_FILES', [])]
+        if ('library_em-x11.js' in js_libraries
+                and 'em-x11-default-host.js' not in pre_js):
+            settings.DEFAULT_LIBRARY_FUNCS_TO_INCLUDE.append('$EmX11Host')
     except AssertionError:
         pass
 

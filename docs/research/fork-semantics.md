@@ -1,6 +1,6 @@
 # Fork semantics research
 
-Research date 2026-12-15, last measured 2026-12-16. Work is on a local branch, nothing pushed.
+Research date 2026-12-15, last measured 2026-12-18. Work is on a local branch, nothing pushed.
 
 The question is whether HardwareJS style fork support can be added to a stock Emscripten toolchain through an out-of-tree LLVM pass plugin, without editing or rebuilding Emscripten, and without mixing coroutine continuations and JSPI inside one function.
 
@@ -71,7 +71,7 @@ The feature is experimental and not in stock Emscripten 5.0.3. The settings file
 
 `libjspi` supports more than one consumer inside one instance. The registry is a `_Thread_local` array of `jspi_registration` entries, each holding a callback and an event mask, with `JSPI_MAX_HOOKS` slots. `jspi_register` appends to it. Each live fiber record holds a token array indexed by registration, so every registered runtime gets its own token for the same fiber. Enter, exit, suspend and resume dispatch the event to every registration whose mask matches.
 
-The current fiber is kept in a wasm global named `__jspi_cur_fiber`, which the source notes is per instance and therefore per thread. Without `REENTRANT_JSPI` all fibers share the module shadow stack. With it, every promising activation gets its own allocated shadow stack and the stack pointer and limits are switched at the four events.
+The current fiber is kept in a wasm global named `__jspi_cur_fiber`, which the source notes is per instance and therefore per thread. Without `REENTRANT_JSPI` all fibers share the module shadow stack. With it, every promising activation gets its own allocated shadow stack and the stack pointer and limits are switched at the four events. Stock Emscripten 5.0.3 has only `JSPI`, `JSPI_EXPORTS` and `JSPI_IMPORTS` in `src/settings.js` and no `REENTRANT_JSPI`, and the two channel measurement below matches the shared shadow stack line, one C stack pointer for every activation.
 
 The thread-local problem appears when a JSPI suspension is confused with a thread switch. Cloudflare and Tokio documented it during the Emscripten target work. Tokio tracks its runtime context in a thread local, but a JSPI stack switch is not a thread switch, so a suspended stack and a newly entered stack share the same thread-local runtime context. The old context still believes it is entered, and a new wasm call panics as a nested runtime. Their fix is to swap the thread-local context on every enter, exit, suspend and resume. They describe the result as cooperative time-multiplexed threading, where each suspended stack carries its own runtime context.
 
@@ -511,7 +511,47 @@ The reversed shape is a stop rather than a transform. `reverse.c` has a JSPI cal
 forkable: function jspi_caller is a JSPI function that would need a copied frame
 ```
 
-The limit is still interleaving. A JSPI park from inside a frame function suspends the whole kernel turn and resumes it later, so nothing else runs while it is pending, and a fork cannot be requested from a frame that is already parked under JSPI. The two mechanisms take turns in one instance, they do not overlap.
+The limit is still interleaving inside one activation. A JSPI park from inside a frame function suspends the whole kernel turn and resumes it later, so nothing else in that turn runs while it is pending, and a fork cannot be requested from a frame that is already parked under JSPI. Two independent JSPI channels do overlap, which the next section measures. What they cannot do is share a stack budget or module state without one channel writing over the other.
+
+## Two JSPI channels in one instance
+
+Stock Emscripten wraps a fixed set of exports once, at instantiation, and keeps one `Asyncify` object with one `asyncExports` set. That does not stop a second activation from starting while the first is parked. `WebAssembly.promising` is stateless per call, so a host that keeps the raw export can put its own wrapper on it and run two channels side by side.
+
+`temp/jspi-two-runtime/` holds the probe. The scripts stay untracked in the sandbox, so the paths name the working copy that produced the numbers below. `channels.c` gives every channel a frame with a filled 4 KiB local array and a recursive chain, parks through `emscripten_sleep`, and checks its own words after the wake. A module counter records how many channels were parked at once. The host puts two separate `WebAssembly.promising` wrappers on the raw `channel_run` export and calls both.
+
+```sh
+bash temp/jspi-two-runtime/run_two_channels.sh
+```
+
+```text
+PASS both wrappers returned a Promise
+PASS channel 1 resolved with its own value
+PASS channel 2 resolved with its own value
+PASS the two channels kept separate frames
+PASS the two deep chains kept separate frames
+PASS two channels were parked at the same time
+PASS both channels completed
+```
+
+The two calls resolve with `1030` and `2030`, the peak is `2`, and every level of both frames reads back `bad=0`. The frames sit at `0xfd40` and `0x9ce0` and the deepest frames at `44256` and `19584`, so the two regions do not overlap while both are parked. Two activations of the export that stock Emscripten wrapped itself behave the same way, `3020` and `4020` with peak `2`.
+
+The budget is shared. With the default 64 KiB stack, two channels at 32768 bytes each pass and 36864 bytes each stop with `RuntimeError: memory access out of bounds`, so the first depth that does not fit is 7. A depth 8 run passes once `-sSTACK_SIZE=262144` is set, and eight channels at 12288 bytes each pass at 1 MiB with peak `8`, values `1010` to `8010` and adjacent frames `0x3060` bytes apart. The budget is therefore the channel count times the deepest use of one channel, not a per channel limit.
+
+Module state does not follow the channel. A global `context_owner` written by each channel before the park reads back as the other channel after the wake, which is the Cloudflare and Tokio thread-local observation in C form. A per channel runtime context has to be swapped at every park and wake, because a wasm global and a thread local are per instance.
+
+The wrapper set is static. A raw export that parks without a `WebAssembly.promising` wrapper throws
+
+```text
+SuspendError: trying to suspend without WebAssembly.promising
+```
+
+and `-sJSPI_EXPORTS` matches the wasm export name, so `channel_auto` wraps and `_channel_auto` silently does not, with the same throw at the first park.
+
+An exit belongs to the instance, not to the activation. `emscripten_force_exit(7)` inside one channel rejects that channel's promise with `ExitStatus {name=ExitStatus message=Program terminated with exit(7) status=7}` and leaves a second parked channel to resume and resolve `5010`. With `-sEXIT_RUNTIME=1` node records `process.exitCode = 7` and ends the process after the event loop drains, and the parked channel still completes.
+
+The frames are not protected. A channel that wakes and then recurses deeper than it did before allocates from the shared stack pointer and writes over a channel that entered later. In `temp/jspi-two-runtime/overrun.c` channel 1 parks at `sp=56016`, channel 2 enters and parks at `sp=35024`, and channel 1 wakes with `sp=35024`, so the pointer did not return to the value it had at its own park. The second recursion of channel 1 then lands at `0x5830` through the five parked frames of channel 2 at `0x8930` to `0xcab0`, and channel 2 reads 1016 changed words per frame, 5080 in total. The control run, where channel 1 does not recurse past its own frame after the wake, reads `bad=0`.
+
+The limit of this measurement is the node runtime. Eight channels were the most parked at once, the browser runtime was not tested, and the fork kernel was not part of the probe.
 
 ## waitpid and reaping
 
@@ -1242,6 +1282,7 @@ Reproduced without changing Emscripten.
 - Both fork exit codes visible in the demo window in headless Chrome, asserted from the canvas text rather than from a console log.
 - A copied frame path and a JSPI path in one module, with the fork function transformed and the JSPI function untouched, and a build stop when one function asks for both.
 - A fork and a JSPI park in one call chain, in both orders, with the process tree and the kernel turn surviving the suspension.
+- Two JSPI channels parked in one instance, with separate frames and a separate promise per channel, and a stack budget that counts every parked channel.
 - A kernel turn parked inside `XtAppNextEvent` until a synthesized browser click arrived, with both processes resuming their own frames and each running one Xaw button action.
 - `waitpid` with a blocked parent, a zombie reaped on the first try, two children reaped by pid, and the slot recycled afterwards.
 - Two parents blocked in `waitpid` at once, `WNOHANG` reporting zero without blocking, and a freed slot reused by the next fork.
@@ -1300,7 +1341,7 @@ Not reproduced.
 - Parking through an indirect call. A table dispatch cannot stop the caller without knowing the target.
 - Suspension through recursive call cycles. Bounded mode drives the back edge instead.
 - A fork under `forkable_drive_frame`. The driver path has no kernel to copy the image.
-- A fork requested from a frame that is parked under a JSPI suspension. JSPI unwinds the instance stack, so the two mechanisms take turns instead of overlapping.
+- A fork requested from a frame that is parked under a JSPI suspension. JSPI unwinds the instance stack, so the activation that asked for the fork has no live frame to copy. A second JSPI channel parked in the same instance does not change this, because it is another activation.
 - Another kernel turn while a JSPI park inside a resume is still pending. The turn holds the whole instance until the park returns.
 - `SA_SIGINFO`, `sigwait`, `sigwaitinfo` and `pthread_sigmask`. A restart reissues the request but does not hide a partial transfer, because a parked request has moved no bytes yet.
 - Job control and process groups. A stopped or continued child is not modelled, and `SIGCHLD` is raised only for an exit.
@@ -1553,7 +1594,7 @@ The comparison uses the captured pages in `docs/research/sources/` and the code 
 - Signals, priority two. Nine standard numbers and the real time range from 32 are modelled, delivery happens at a turn boundary, and the three argument handler form exists with a kernel owned frame instead of a `ucontext_t`. A pending signal is an instance with its sender, its code and its status, so `sigwait` takes the lowest pending number and `sigwaitinfo` and `sigtimedwait` fill a `siginfo_t` from the instance they return. A stop takes the target out of the run queue and a resume puts it back, and both leave a `SIGCHLD` event a parent takes with `WUNTRACED` or `WCONTINUED`. `SIGKILL` ends a target at the delivery point whatever state it is in, and the wait status of a signal death carries the number in the low byte so `WIFSIGNALED` and `WTERMSIG` read it. Real time numbers queue and standard numbers collapse, which is the split Linux makes. `sigtimedwait` measures its limit with the libc monotonic clock, the same reading poll and select use, and a build with the sleep hook waits for that limit on a host timer instead of spinning the wasm thread. HardwareJS routes Linux signal decisions over a signal ring and builds a real userspace frame on the owning Worker. Python handlers and `SIGWINCH` need that shape.
 - Threads and shared memory, priority three. There is no `clone`, futex or user memory shared between processes, and every process has its own copied image. HardwareJS runs threads that share the user memory of an address space on a CPU pool. pthread based libraries and the Python runtime will need it.
 - Preemption and machine control, priority three. A turn ends at a libc call, so a long computation cannot be preempted, and there is no safepoint, pause, resume or dispose. HardwareJS drives bounded slices, checks a pause word once per slice, and keeps a watchdog as a machine lifetime cap. A busy X client would hold the page without this.
-- JSPI coexistence, priority four. One function uses either a copied frame or the engine stack, a fork under a JSPI park is refused, and more than one JSPI runtime in one instance is a recorded discussion rather than a measured demo. HardwareJS has one continuation representation for park, resume, reify, fork and safepoint. The event loop line needs the two mechanisms to take turns at the instance level.
+- JSPI coexistence, priority four. One function uses either a copied frame or the engine stack, a fork under a JSPI park is refused, and two JSPI channels now park together in one instance, measured in the two channel section, with a shared stack budget and shared module state as the limits. HardwareJS has one continuation representation for park, resume, reify, fork and safepoint. The event loop line has to decide when one channel may start while another is parked, because the engine already allows it.
 - ABI and provenance, priority four. Nothing binds a plugin build to a source revision, and there is no side module manifest or refusal path for a stale plugin. HardwareJS stamps the plugin with the checkout revision and refuses a stale, dirty or mismatched build. This matters for reproducible builds more than for runtime semantics.
 
 The next action in this order is the break, which no save covers. Static span, arena and break all matched at the fork, so the three saves are not stale, and the allocator state is copied correctly. What does not exist is a per process break, because `sbrk` only grows and the runtime offers no way to rewind it. The next step is a per process heap bound that the allocator respects, for example a `sbrk` resource limit supplied by a linker flag or a kernel allocator that gives each process its own ranges, rather than a copy of one shared break. The break of a real client is the second number, and it needs a browser run or a third party build, neither of which works in this sandbox. The third priority one item is the exec image, because a shell, Python and Tk all start programs from a filesystem.
@@ -1583,5 +1624,5 @@ The next action in this order is the break, which no save covers. Static span, a
 - Decide how much of the indirect call problem can be recovered. A type based table could be rewritten to a dispatch stub that returns a parked child handle, but the caller still cannot suspend without a known call site shape.
 - Keep the final link on `emcc` once libc is involved, because `wasm-ld` cannot resolve libc symbols, and keep `wasm-ld` for the tests that do not use libc.
 - Keep `emcc -fpass-plugin` for per translation unit diagnostics only. The real transform belongs in the bitcode driver, and both plugins must be rebuilt per toolchain pair.
-- Prototype a thread-local swap around the four JSPI events and test two parked activations in one instance, to confirm the Cloudflare and Tokio observation on the current browser runtime.
+- Test two parked activations in a browser runtime. Node already shows two and eight parked activations in the two channel section, while the browser side is untested. A thread-local swap around the four JSPI events is still a prototype, and the shared `context_owner` reading shows why the swap is needed.
 - Keep the one-mechanism-per-function rule. A function either uses explicit coroutine frames or JSPI, never both, so its continuation representation stays copyable or opaque but not mixed.

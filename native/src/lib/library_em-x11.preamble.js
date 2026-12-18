@@ -17,6 +17,7 @@
  *   Module['emX11Host']           — pre-created Host instance (layers 2/3)
  *   Module['emX11ClipboardBytes'] — Uint8Array, staged before paste events
  *   Module['emX11NoAutoStart']    — skip auto-init (advanced users only)
+ *   Module['emX11KeepAlive']      — false lets the runtime end with main
  *
  * The Host (set via Module['emX11Host'] or by createEmX11()) must provide
  * the EmX11Host interface methods that each bridge function below
@@ -56,19 +57,22 @@ var LibraryEmX11 = {
     init: function() {
       // Capture Module now — it IS live inside __postset evaluation.
       this.module = Module;
-      // Emscripten initializes `var noExitRuntime = true` and later does
-      // `if(Module["noExitRuntime"]) noExitRuntime = Module["noExitRuntime"]`.
-      // The truthiness check means noExitRuntime:false is ignored (stays true).
-      // We set it false HERE so the check skips (false is falsy) and the
-      // runtime is allowed to exit. Without this, _proc_exit's keepRuntimeAlive()
-      // returns true, Module.onExit never fires, and the host never learns the
-      // wasm is gone — windows freeze on the compositor.
-      noExitRuntime = false;
+      // A host page owns a display with windows and a canvas, so the runtime
+      // has to outlive main(). Emscripten already defaults to keeping the
+      // runtime alive, and the link that inlines the host bundle through
+      // --pre-js lands there because its postset is dropped. State the default
+      // here so the link without --pre-js behaves the same, and let a page opt
+      // out with Module['emX11KeepAlive'] = false or the Emscripten flag
+      // Module['noExitRuntime'] = false. loadWasm passes the latter so exit()
+      // still closes the display.
+      noExitRuntime = !(Module['emX11KeepAlive'] === false ||
+                        Module['noExitRuntime'] === false);
       // Hook Module.onExit so _proc_exit tears down the connection before
       // throwing ExitStatus.  This is the ONLY interceptable point in the
       // JSPI exit chain — Emscripten hardcodes var _exit = exitJS after
       // library insertion, and wasmImports.exit is captured by the wasm
-      // instance at instantiation time.
+      // instance at instantiation time. The hook only fires when the runtime
+      // is allowed to exit.
       Module['onExit'] = function(code) {
         if (EmX11Host.connId !== 0) {
           var h = EmX11Host.get();

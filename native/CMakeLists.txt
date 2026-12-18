@@ -110,6 +110,9 @@ set(EM_X11_XRENDER_SOURCES    render/render.c)
 set(EM_X11_FONTCONFIG_SOURCES em_x11/fc_stubs.c)
 set(EM_X11_XFT_SOURCES        em_x11/xft_bridge.c)
 set(EM_X11_GLX_SOURCES        glx/glx.c)
+# gl4es-backed GLX. Built as its own archive so a demo opts in by linking
+# it ahead of libGLX.a; archive semantics keep the two extractions apart.
+set(EM_X11_GLX_GL4ES_SOURCES  glx/glx_gl4es.c)
 
 # Combined list used only by the side-module path -- Pyodide dlopens one
 # .so, so everything still needs to land in a single artifact there.
@@ -156,6 +159,11 @@ em_x11_add_static_lib(Xrender    Xrender    ${EM_X11_XRENDER_SOURCES})
 em_x11_add_static_lib(fontconfig fontconfig ${EM_X11_FONTCONFIG_SOURCES})
 em_x11_add_static_lib(Xft        Xft        ${EM_X11_XFT_SOURCES})
 em_x11_add_static_lib(GLX        GLX        ${EM_X11_GLX_SOURCES})
+
+if(TARGET GL4ES)
+    em_x11_add_static_lib(GLX4ES GLX4ES ${EM_X11_GLX_GL4ES_SOURCES})
+    target_link_libraries(GLX4ES PUBLIC X11 GL4ES)
+endif()
 
 # Inter-archive PUBLIC link.  em_x11_libc_override provides poll/select
 # overrides, fork/vfork/_exit, and signal delivery; X11 depends on it.

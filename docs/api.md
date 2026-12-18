@@ -392,6 +392,7 @@ convention of using `Module['...']` for configuration (like
 | `Module['emX11Caches']` | `attachToBridge()` | Lazy scratchpads (font measure ctx, property stashes). |
 | `Module['emX11Debug']` | `attachToBridge()` + debug setters | Backing store for trace flags. Mirrored into the `$EmX11Host` closure. |
 | `Module['emX11NoAutoStart']` | Caller (via `moduleOverrides`) | When `true`, suppresses the default Host auto-creation in Layer 1 mode. Set automatically by `createEmX11`. |
+| `Module['emX11KeepAlive']` | Caller | When `false`, lets the runtime end when `main` returns. The default keeps it alive, for Layer 1 pages and for the link shape that loads the host bundle outside the factory. `Module['noExitRuntime'] = false` does the same. |
 
 The JS library (`library_em-x11.js`) reads these during `$EmX11Host.init()`,
 which fires at Emscripten startup. When `Module['emX11Host']` is set

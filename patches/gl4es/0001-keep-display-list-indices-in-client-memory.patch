@@ -1,0 +1,21 @@
+--- a/src/gl/listdraw.c
++++ b/src/gl/listdraw.c
+@@ -739,6 +739,18 @@
+                 use_vbo_indices = 1;
+             } else {
+                 GLuint old_index = wantBufferIndex(0);
++#ifdef __EMSCRIPTEN__
++                // The vertex arrays of a compiled list stay in client memory
++                // because list2VBO is skipped for lists that glBegin marked as
++                // VBO-ready, so glVertexPointer below hands them to Emscripten.
++                // Emscripten's FULL_ES2 emulation uploads those arrays at draw
++                // time and takes the vertex count from the index array. When an
++                // element buffer is bound it sees no index array, uploads
++                // nothing, and every attribute reads zero. Keep the indices in
++                // client memory unless the list owns a vertex array buffer.
++                if(!list->vbo_array)
++                    use_vbo_indices = 1;
++#endif
+                 if (glstate->polygon_mode == GL_LINE && list->mode_init>=GL_TRIANGLES) {
+                     int ilen = list->ilen;
+                     if(!list->ind_lines) {

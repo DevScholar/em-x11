@@ -631,6 +631,19 @@ tkinter.Misc.quit = _em_x11_quit
 # synchronously inside Tcl.
 _em_x11_pending = []
 _em_x11_in_dispatch = [False]
+# Non-zero while a Python callback runs below a Tcl frame. The wait
+# core cannot suspend there, so a blocking tkinter wait has to hand its
+# loop to the pending runner instead of running it on this stack.
+_em_x11_tcl_depth = [0]
+
+def _em_x11_mark_tcl(func):
+    def _em_x11_tcl_entry(*args):
+        _em_x11_tcl_depth[0] += 1
+        try:
+            return func(*args)
+        finally:
+            _em_x11_tcl_depth[0] -= 1
+    return _em_x11_tcl_entry
 
 _em_x11_orig_register = tkinter.Misc._register
 def _em_x11_register(self, func, subst=None, needcleanup=1):
@@ -644,8 +657,10 @@ def _em_x11_register(self, func, subst=None, needcleanup=1):
                 _em_x11_pending.append((wrapper, args))
             else:
                 wrapper(*args)
-        return _em_x11_orig_register(self, _em_x11_enqueue, None, needcleanup)
-    return _em_x11_orig_register(self, func, subst, needcleanup)
+        return _em_x11_orig_register(
+            self, _em_x11_mark_tcl(_em_x11_enqueue), None, needcleanup)
+    return _em_x11_orig_register(
+        self, _em_x11_mark_tcl(func), subst, needcleanup)
 tkinter.Misc._register = _em_x11_register
 
 def _em_x11_pump_events(tkapp, budget=256):
@@ -670,6 +685,45 @@ def _em_x11_run_pending(limit=64):
         handled += 1
         wrapper(*args)
     return handled
+
+# wait_window: Tk's tkwait window loops inside the Tcl notifier, whose
+# poll() reaches the wait core on a stack that still holds the side
+# module JS trampolines, so the suspension is refused and Pyodide stops
+# with SuspendError. IDLE's About box ends with self.wait_window(), which
+# is exactly that call. The message box loop below pumps the same events
+# without entering a blocking Tcl wait, and this gives wait_window the
+# same shape.
+#
+# The About box is opened from the <<about-idle>> binding, so the
+# request arrives with Tcl frames below the Python stack. Running the
+# loop there would hit the same refusal on its first suspension, so the
+# loop is queued for the pending runner, which runs it after the
+# binding returns, on the top of the Python stack. The dialog stays
+# open and modal either way, because the queued loop owns the event
+# stream until the window is gone.
+def _em_x11_window_alive(window):
+    try:
+        return bool(window.winfo_exists())
+    except tkinter.TclError:
+        return False
+
+def _em_x11_wait_window_loop(tkapp, window):
+    while _em_x11_window_alive(window):
+        _em_x11_pump_events(tkapp)
+        _em_x11_run_pending()
+        if not _em_x11_window_alive(window):
+            return
+        run_sync(asyncio.sleep(0.005))
+
+def _em_x11_wait_window(self, window=None):
+    if window is None:
+        window = self
+    if _em_x11_tcl_depth[0] > 0:
+        _em_x11_pending.append(
+            (lambda: _em_x11_wait_window_loop(self.tk, window), ()))
+        return
+    _em_x11_wait_window_loop(self.tk, window)
+tkinter.Misc.wait_window = _em_x11_wait_window
 
 def _em_x11_misc_mainloop(self, n=0):
     target = _em_x11_quit_count[0]

@@ -30,6 +30,7 @@
     "probe:check": "node tools/probes/tk/artifacts.mjs --check",
     "test:dialog:static": "node tests/static-dialog-acceptance.mjs",
     "test:xor": "node tests/xor-overlay-probe.mjs",
+    "check:bridge-sig": "python3 native/tools/check-bridge-signatures.py",
     "dev": "vite",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

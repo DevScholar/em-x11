@@ -36,12 +36,16 @@ state = {
     "messagebox": None,
     "dialog_heartbeat": None,
     "returned_heartbeat": None,
+    "about": None,
+    "about_heartbeat": None,
+    "about_returned_heartbeat": None,
     "errors": [],
 }
 
 root_ref = [None]
 tk_roots = []
 probes_started = [False]
+about_seen = [False]
 
 
 def publish():
@@ -117,6 +121,41 @@ def current_dialog():
     return None
 
 
+def find_about_window():
+    # The About box is IDLE's own Toplevel, titled after the running
+    # Python version. Its title is the only stable handle the driver has.
+    root = live_root()
+    if root is None:
+        return None
+    for widget in [root] + list(walk(root)):
+        if widget.winfo_class() != "Toplevel":
+            continue
+        try:
+            if widget.title().startswith("About IDLE"):
+                return widget
+        except tkinter.TclError:
+            continue
+    return None
+
+
+def find_about_text():
+    # The Help menu entry is a virtual event bound on the editor's Text
+    # widget, so generating <<about-idle>> there is the same dispatch a
+    # click on Help > About IDLE performs.
+    root = live_root()
+    if root is None:
+        return None
+    for widget in [root] + list(walk(root)):
+        try:
+            if widget.winfo_class() != "Text":
+                continue
+            if root.tk.call("bind", str(widget), "<<about-idle>>"):
+                return widget
+        except tkinter.TclError:
+            continue
+    return None
+
+
 def safe_get(call, label, default=None):
     try:
         return call()
@@ -163,6 +202,14 @@ def tick():
         safe_get(publish_window, "publish_window")
     if state["stage"].startswith("messagebox"):
         state["dialog"] = safe_get(current_dialog, "current_dialog")
+    if state["stage"] == "about":
+        if find_about_window() is not None:
+            about_seen[0] = True
+            state["dialog"] = safe_get(current_dialog, "current_dialog")
+        elif about_seen[0]:
+            state["stage"] = "about-returned"
+            state["about"] = {"closed": True}
+            state["about_returned_heartbeat"] = state["heartbeat"]
     publish()
     scheduler().after(HEARTBEAT_MS, tick)
 
@@ -189,6 +236,18 @@ def open_messagebox():
     state["returned_heartbeat"] = state["heartbeat"]
     state["stage"] = "messagebox-returned"
     publish()
+    scheduler().after(300, open_about)
+
+
+def open_about():
+    text = safe_get(find_about_text, "find_about_text")
+    if text is None:
+        record_error("open_about", RuntimeError("no Text widget bound to <<about-idle>>"))
+        return
+    state["stage"] = "about"
+    state["about_heartbeat"] = state["heartbeat"]
+    publish()
+    safe_get(lambda: text.event_generate("<<about-idle>>"), "about_event")
 
 
 def start_probes(attempt=0):

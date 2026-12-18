@@ -93,30 +93,69 @@ if [ "$DRY_RUN" -eq 0 ]; then
 fi
 have tar
 
+# Host C compiler, used by the libXt makestrs step below. Set before
+# check_host_tools keeps a value supplied through the environment.
+HOST_CC="${HOST_CC:-}"
+
+report_missing_host_cc() {
+    printf 'fetch-third-party: %s\n' "$1"
+    printf 'A host C compiler is required to compile and run libXt util/makestrs,\n'
+    printf 'which generates StringDefs.c, StringDefs.h and Shell.h. The upstream\n'
+    printf 'tarball does not ship those files.\n'
+    printf '\n'
+    printf 'Set HOST_CC to a host compiler and re-run, for example\n'
+    printf '\n'
+    printf '  HOST_CC=/usr/bin/gcc bash scripts/fetch-third-party.sh\n'
+    printf '\n'
+    printf 'Without HOST_CC the script looks for cc, then gcc, then clang on PATH.\n'
+    printf 'When the image has none of those, set HOST_CC to the cc wrapper the\n'
+    printf 'project build uses, described in docs/sandbox-build.md. That wrapper\n'
+    printf 'forwards to the clang in the ziglang wheel.\n'
+    printf '\n'
+    printf 'CC is not used as the host compiler, because it can hold emcc for the\n'
+    printf 'wasm build, and emcc does not produce host binaries.\n'
+    printf '\n'
+    printf '  Debian/Ubuntu:  sudo apt install gcc\n'
+    printf '  Fedora/RHEL:    sudo dnf install gcc\n'
+    printf '  macOS:          xcode-select --install\n'
+    printf '  Arch:           sudo pacman -S gcc\n'
+}
+
 check_host_tools() {
     # Only the host C compiler is mandatory, because it compiles and runs
-    # libXt's makestrs, whose output the libXt tarball does not ship.
+    # libXt's makestrs, whose output the libXt tarball does not ship. The
+    # same compiler is used by the makestrs step itself, so the check and
+    # the use cannot disagree.
     #
     # bison and flex are not checked for. The only package with a grammar is
     # twm, its tarball ships the generated parser and scanner, and nothing
     # here regenerates them. See the twm entry in LIBS for the details.
     #
     # This script only detects tools, it never installs them.
-    if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-        printf 'fetch-third-party: a host C compiler is required but not found.\n'
-        printf 'It is used to compile makestrs for libXt.\n'
-        printf 'Please install it and re-run.\n'
-        printf '\n'
-        printf '  Debian/Ubuntu:  sudo apt install gcc\n'
-        printf '  Fedora/RHEL:    sudo dnf install gcc\n'
-        printf '  macOS:          xcode-select --install\n'
-        printf '  Arch:           sudo pacman -S gcc\n'
-        exit 1
+    local candidate
+    if [ -n "$HOST_CC" ]; then
+        if command -v "$HOST_CC" >/dev/null 2>&1; then
+            return 0
+        fi
+        report_missing_host_cc "HOST_CC is set to '$HOST_CC' but no such command was found."
+        return 1
     fi
+    for candidate in cc gcc clang; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            HOST_CC="$candidate"
+            return 0
+        fi
+    done
+    report_missing_host_cc "no host C compiler was found. Looked for cc, gcc and clang."
+    return 1
 }
 
 if [ "$DRY_RUN" -eq 0 ]; then
-    check_host_tools
+    check_host_tools || exit 1
+elif check_host_tools; then
+    printf 'host C compiler: %s\n' "$HOST_CC"
+else
+    printf 'dry run: a real run would stop at the host C compiler check, nothing changed.\n'
 fi
 
 # Each entry: name  upstream-prefix  version  url-base  layout
@@ -129,6 +168,9 @@ fi
 # layout=data -> data files (xbm, cursors). No compilation, no configure.
 # layout=mesa-xdemo -> mesa-demos tarball; only src/xdemos/<name>.c extracted.
 #                      No configure run.
+# layout=github -> GitHub source archive (<name>-<version>.tar.gz, tree
+#                  named <upstream>-<sha>). No configure run; the overlay
+#                  CMakeLists.txt is copied in.
 #
 # Origin metadata (URL, license) is captured inline. All X.Org packages
 # are MIT/X11 licensed; glxgears is MIT via mesa-demos.
@@ -195,6 +237,13 @@ LIBS=(
     # glxgears -- OpenGL gear demo from mesa-demos
     #   URL: https://archive.mesa3d.org/demos/mesa-demos-9.0.0.tar.xz
     "glxgears  glxgears  9.0.0    https://archive.mesa3d.org/demos            mesa-xdemo"
+
+    # gl4es -- OpenGL 1.x/2.x to GLES2 translation layer, MIT.
+    #   URL: https://codeload.github.com/ptitSeb/gl4es/tar.gz/<sha>
+    #   Pinned to the commit libx11-compat builds in its mk/gl4es.mk.
+    #   Upstream master was 66 commits ahead on 2026-12-13; the pin is
+    #   what the reference build uses, so a comparison stays meaningful.
+    "gl4es     gl4es     17f0894e https://codeload.github.com/ptitSeb/gl4es/tar.gz github"
 )
 
 PLANNED_FETCH=0
@@ -312,10 +361,18 @@ fetch_one() {
     local tarball
     if [ "$layout" = "mesa-xdemo" ]; then
         tarball="mesa-demos-$ver.tar.xz"
+    elif [ "$layout" = "github" ]; then
+        tarball="$up-$ver.tar.gz"
     else
         tarball="$up-$ver.tar.xz"
     fi
-    local url="$url_base/$tarball"
+    local url
+    if [ "$layout" = "github" ]; then
+        # codeload answers /tar.gz/<ref>, so the version is the path.
+        url="$url_base/$ver"
+    else
+        url="$url_base/$tarball"
+    fi
     local dst="$THIRD_PARTY_DIR/$name"
     local tmp="$TEMP_DIR/$name"
 
@@ -372,6 +429,10 @@ fetch_one() {
     local extracted
     if [ "$layout" = "mesa-xdemo" ]; then
         extracted="$tmp/mesa-demos-$ver"
+    elif [ "$layout" = "github" ]; then
+        # GitHub source archives extract to <name>-<sha>.
+        extracted="$(find "$tmp" -maxdepth 1 -type d -name "$up-*" | head -n 1)"
+        [ -n "$extracted" ] || die "expected $up-* after extract"
     else
         extracted="$tmp/$up-$ver"
     fi
@@ -407,12 +468,13 @@ fetch_one() {
 
             # libXt: generate StringDefs.c/StringDefs.h/Shell.h via makestrs.
             # Upstream tarball ships util/makestrs.c + util/string.list but not
-            # the generated output; we compile makestrs with the host cc and run
-            # it to produce the files that the libXt CMakeLists.txt expects.
+            # the generated output; we compile makestrs with the resolved host
+            # compiler and run it to produce the files that the libXt
+            # CMakeLists.txt expects.
             if [ "$name" = "libXt" ]; then
-                log "compiling makestrs for libXt"
-                (cd "$extracted" && cc -o makestrs util/makestrs.c) \
-                    || die "host C compiler (cc/gcc/clang) required for makestrs — please install one and re-run"
+                log "compiling makestrs for libXt with $HOST_CC"
+                (cd "$extracted" && "$HOST_CC" -o makestrs util/makestrs.c) \
+                    || die "could not compile util/makestrs.c with HOST_CC=$HOST_CC, set HOST_CC to a working host C compiler and re-run"
                 log "running makestrs for libXt"
                 (cd "$extracted" && ./makestrs < util/string.list > StringDefs.c) \
                     || die "makestrs failed"
@@ -446,10 +508,35 @@ fetch_one() {
             cp "$xsrc" "$dst/$name.c"
             [ -f "$extracted/COPYING" ] && cp "$extracted/COPYING" "$dst/COPYING"
             ;;
+        github)
+            # GitHub source archive: mirror the whole tree, no configure.
+            # The build uses the overlay CMakeLists.txt from cmake/third-party/.
+            cp -r "$extracted/." "$dst/"
+            if [ -f "$OVERLAY_DIR/$name/CMakeLists.txt" ]; then
+                cp "$OVERLAY_DIR/$name/CMakeLists.txt" "$dst/CMakeLists.txt"
+            else
+                die "missing CMakeLists.txt for $name in cmake/third-party/$name/"
+            fi
+            ;;
         *)
             die "unknown layout '$layout' for $name"
             ;;
     esac
+
+    # Project patches on top of the pinned upstream tree. A package opts in
+    # by shipping patches/<name>/*.patch; they apply with -p1 from the
+    # package root, in name order.
+    local patch_dir="$REPO_ROOT/patches/$name"
+    if [ -d "$patch_dir" ]; then
+        have git
+        local patch_file
+        for patch_file in "$patch_dir"/*.patch; do
+            [ -f "$patch_file" ] || continue
+            log "applying $(basename "$patch_file")"
+            ( cd "$dst" && git apply -p1 --whitespace=nowarn "$patch_file" ) \
+                || die "patch failed: $patch_file"
+        done
+    fi
 
     # Mark as successfully fetched so re-runs skip this library.
     # For layouts that run configure, only mark success when configure

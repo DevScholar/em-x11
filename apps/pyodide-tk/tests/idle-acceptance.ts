@@ -35,6 +35,9 @@ interface DemoState {
   messagebox: { returned: boolean } | null;
   dialog_heartbeat: number | null;
   returned_heartbeat: number | null;
+  about: { closed: boolean } | null;
+  about_heartbeat: number | null;
+  about_returned_heartbeat: number | null;
   errors: string[];
 }
 
@@ -75,6 +78,14 @@ const saw = {
   returnedDetail: 'no return value',
   heartbeat: false,
   heartbeatDetail: 'no heartbeat samples',
+  aboutOpened: false,
+  aboutOpenedDetail: 'the About dialog never appeared',
+  aboutClicked: false,
+  aboutClickedDetail: 'the About dialog Close button was never clicked',
+  aboutClosed: false,
+  aboutClosedDetail: 'the About dialog never closed',
+  aboutHeartbeat: false,
+  aboutHeartbeatDetail: 'no heartbeat samples around the About dialog',
   failedStage: false,
 };
 
@@ -121,10 +132,14 @@ function finish(): void {
   if (finished()) return;
   check('idlelib importable', saw.idlelib, saw.idlelibDetail);
   check('IDLE window created', saw.window, saw.windowDetail);
-  check('dialog opened', saw.dialog, saw.dialogDetail);
-  check('dialog clicked', saw.boxClicked, saw.boxClicked ? 'clicked OK on the message box' : 'message box OK was never clicked');
+  check('message box dialog opened', saw.dialog, saw.dialogDetail);
+  check('message box dialog clicked', saw.boxClicked, saw.boxClicked ? 'clicked OK on the message box' : 'message box OK was never clicked');
   check('message box returned', saw.returned, saw.returnedDetail);
-  check('heartbeat advanced across the dialog', saw.heartbeat, saw.heartbeatDetail);
+  check('heartbeat advanced across the message box', saw.heartbeat, saw.heartbeatDetail);
+  check('About dialog opened', saw.aboutOpened, saw.aboutOpenedDetail);
+  check('About dialog clicked', saw.aboutClicked, saw.aboutClickedDetail);
+  check('About dialog closed', saw.aboutClosed, saw.aboutClosedDetail);
+  check('heartbeat advanced across the About dialog', saw.aboutHeartbeat, saw.aboutHeartbeatDetail);
   const payload: Results = {
     done: true,
     ok: results.every((entry) => entry.ok),
@@ -160,6 +175,13 @@ function poll(): void {
         note(`messagebox state ${JSON.stringify(state.dialog)} heartbeat ${state.heartbeat}`);
       }
     }
+    if (state.stage === 'about' && !saw.aboutClicked) {
+      const now = Date.now();
+      if (now - lastDebugLog > 3000) {
+        lastDebugLog = now;
+        note(`about state ${JSON.stringify(state.dialog)} heartbeat ${state.heartbeat}`);
+      }
+    }
     if (state.imports.idlelib) {
       saw.idlelib = !state.imports.idlelib.startsWith('ModuleNotFound');
       saw.idlelibDetail = state.imports.idlelib;
@@ -170,7 +192,7 @@ function poll(): void {
         `${state.window.width}x${state.window.height}, title ` +
         `${state.window.title}, ${state.window.children} children`;
     }
-    if (state.dialog && !saw.dialog) {
+    if (state.stage.startsWith('messagebox') && state.dialog && !saw.dialog) {
       saw.dialog = true;
       saw.dialogDetail = `${state.dialog.title} with buttons ${Object.keys(state.dialog.buttons).join(', ')}`;
     }
@@ -188,6 +210,26 @@ function poll(): void {
       } else {
         /* Give the runner one polling turn to capture the open dialog. */
         globalScope.__idleDialogClicked = true;
+      }
+    }
+    if (state.stage === 'about' && state.dialog) {
+      if (!saw.aboutOpened) {
+        saw.aboutOpened = true;
+        saw.aboutOpenedDetail =
+          `${state.dialog.title} with buttons ` +
+          `${Object.keys(state.dialog.buttons).join(', ')}`;
+      }
+      const close = state.dialog.buttons.close;
+      if (close && close.width > 4 && close.height > 4 && !saw.aboutClicked) {
+        globalScope.__idleAbout = true;
+        if (globalScope.__idleAboutClicked === true) {
+          clickBox(close);
+          saw.aboutClicked = true;
+          saw.aboutClickedDetail = 'clicked Close on the About dialog';
+        } else {
+          /* Give the runner one polling turn to capture the open dialog. */
+          globalScope.__idleAboutClicked = true;
+        }
       }
     }
     if (state.messagebox && typeof state.messagebox.returned === 'boolean') {
@@ -208,14 +250,32 @@ function poll(): void {
         `${state.dialog_heartbeat} -> ${state.returned_heartbeat}, ` +
         `page frames ${frameCount}`;
     }
+    if (state.about && state.about.closed) {
+      saw.aboutClosed = true;
+      saw.aboutClosedDetail = 'the About dialog was destroyed';
+    }
+    if (
+      typeof state.about_heartbeat === 'number' &&
+      typeof state.about_returned_heartbeat === 'number'
+    ) {
+      saw.aboutHeartbeat = state.about_returned_heartbeat > state.about_heartbeat;
+      saw.aboutHeartbeatDetail =
+        `${state.about_heartbeat} -> ${state.about_returned_heartbeat}, ` +
+        `page frames ${frameCount}`;
+      if (status && saw.aboutClosed) {
+        status.textContent =
+          `${saw.returnedDetail}, About heartbeat ` +
+          `${state.about_heartbeat} -> ${state.about_returned_heartbeat}`;
+      }
+    }
     for (const error of state.errors) note(`demo error: ${error}`);
     if (
-      (state.stage === 'messagebox-returned' ||
+      (state.stage === 'about-returned' ||
         state.stage === 'failed' ||
         state.stage === 'idle-exited') &&
       !finished()
     ) {
-      if (state.stage !== 'messagebox-returned') note(`demo stopped at ${state.stage}`);
+      if (state.stage !== 'about-returned') note(`demo stopped at ${state.stage}`);
       finish();
       return;
     }
@@ -239,7 +299,7 @@ async function boot(): Promise<void> {
       note('watchdog fired before the demo finished');
       finish();
     }
-  }, 45_000);
+  }, 60_000);
   const source = await (await fetch('/examples/idle-acceptance/demo.py')).text();
   const demoCode = source.replace('__IDLE_MODE__', mode);
   runDemo({

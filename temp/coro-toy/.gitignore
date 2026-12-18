@@ -1,9 +1,0 @@
-*.so
-ld.lld
-build/
-build-*/
-toy_coro.wasm
-toy_o0.bc
-toy_o0.ll
-toy_raw.bc
-toy_raw.ll
